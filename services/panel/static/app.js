@@ -101,7 +101,7 @@ function watch(w) {
   pill('watch-pill', stale ? 'bad' : recent.length ? 'warn' : 'ok', stale ? 'nieaktualny' : recent.length ? `${recent.length} alarm(y) / 24 h` : 'spokój');
   const x = l.xdex || {}, s = l.scspr || {}, d = l.delta || {};
   let h = `<div class="lead">Pomiar ${ago(l.t)} · co godzinę</div>`;
-  h += x.error ? kv('xdex', esc(x.error)) : kv('xdex', `${signed(x.net)} CSPR`, 'pętla Friendly Market ↔ CasperSwap · próg 150');
+  h += x.error ? kv('xdex', esc(x.error)) : kv('xdex', `${signed(x.net)} CSPR`, 'Friendly Market ↔ CasperSwap · próg 150');
   h += s.error ? kv('sCSPR', esc(s.error)) : kv('sCSPR', `${pct(-s.discount_pct)} wobec kursu`, `stake→sprzedaż ${signed(s.stake_sell_net)}<br>kupno→unstake ${signed(s.buy_unstake_net)}`);
   h += d.error ? kv('Delta', esc(d.error)) : d.long ? kv('Delta', `${pct(d.long.dev_pct)} / ${pct(d.short.dev_pct)}`, 'pule CD_LONG / CD_SHORT wobec Delty') : '';
   if (w.alerts.length) h += `<details><summary>Alarmy (${w.alerts.length})</summary><div class="list">${w.alerts.slice().reverse().map((a) => `<div><b>${esc(a.what)}</b> <span class="mute">${esc(a.t.slice(5, 16).replace('T', ' '))}</span><br>${esc(a.net != null ? num(a.net) + ' CSPR' : a.status || (a.tags || []).join(', '))}</div>`).join('')}</div></details>`;
@@ -156,7 +156,9 @@ function claude(c) {
   const days = (() => { const m = /(\d{4}-\d{2}-\d{2})/.exec(ends || ''); return m ? Math.floor((Date.parse(m[1]) - Date.now()) / 86400e3) : null; })();
   const warn = days !== null && days < 4;
   pill('claude-pill', !c.remote_control_running ? 'bad' : warn ? 'warn' : 'ok', !c.remote_control_running ? 'nie działa' : warn ? 'zaloguj ponownie' : 'działa');
-  const range = ends ? esc(ends.replace(/^between /, '').replace(/ \(.*$/, '').replace(' and ', ' – ')) : '–';
+  const ds = (ends || '').match(/\d{4}-\d{2}-\d{2}/g) || [];
+  const dd = (x) => x.slice(8, 10) + '.' + x.slice(5, 7);
+  const range = ds.length >= 2 ? `${dd(ds[0])}–${dd(ds[1])}.${ds[1].slice(0, 4)}` : ds.length ? `${dd(ds[0])}.${ds[0].slice(0, 4)}` : '–';
   $('claude-body').innerHTML = kv('Zdalna sesja', c.remote_control_running ? `${dot('ok')}działa` : `${dot('bad')}nie działa`, 'pm2 claude-rc') +
     kv('Konto', esc((plan || '–').replace(/ account$/, ''))) +
     kv('Logowanie wygasa', range, days !== null ? `za ok. ${days} dni${warn ? ' — zaloguj się ponownie przez ssh' : ''}` : '') +
