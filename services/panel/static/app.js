@@ -8,9 +8,19 @@ const ago = (t) => {
   if (s < 172800) return `${Math.round(s / 3600)} h temu`; return `${Math.round(s / 86400)} dni temu`;
 };
 const dur = (s) => (s < 3600 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} dni`);
-const row = (k, v) => `<div class="row"><span>${esc(k)}</span><span>${v}</span></div>`;
-const pill = (id, cls, text) => { const e = $(id); e.className = `pill ${cls}`; e.textContent = text; };
+const signed = (v, d = 2) => (v == null || isNaN(v) ? '–' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${num(Math.abs(v), d)}`);
+const pct = (v, d = 2) => (v == null || isNaN(v) ? '–' : `${signed(v, d)}%`);
+const kv = (k, v, sub) => `<div class="kv"><span>${esc(k)}</span><span>${v}${sub ? `<small>${sub}</small>` : ''}</span></div>`;
+const svc = (cls, name, meta, sub) => `<div class="svc"><span class="n">${dot(cls)}${esc(name)}${sub ? `<small>${sub}</small>` : ''}</span><span class="m">${meta}</span></div>`;
 const dot = (cls) => `<span class="dot ${cls}"></span>`;
+const pill = (id, cls, text) => {
+  const e = $(id); e.className = `pill ${cls}`; e.textContent = text;
+  const n = $(`sum-${id.replace('-pill', '')}`);
+  if (n) { n.className = cls; n.querySelector('.dot').className = `dot ${cls}`; n.title = text; }
+};
+const updocker = (s) => String(s || '').replace(/^Up (?:About )?(an?|\d+) (second|minute|hour|day|week|month)s?.*$/i, (_, n, u) =>
+  `działa ${n === 'a' || n === 'an' ? 1 : n} ${{ second: 's', minute: 'min', hour: 'h', day: 'dni', week: 'tyg.', month: 'mies.' }[u.toLowerCase()]}`);
+const cron = (c) => { const m = /^(\d+) (\d+) \* \* \*$/.exec(c || ''); return m ? `codziennie ${m[2].padStart(2, '0')}:${m[1].padStart(2, '0')}` : `cron ${c}`; };
 
 function bot(b, host) {
   const tick = b.last_tick, bs = host.bot_status || {}, bal = bs.balances;
@@ -18,23 +28,37 @@ function bot(b, host) {
   const pos = (bal && (bal.long > 0 || bal.short > 0)) || b.open;
   pill('bot-pill', stale ? 'bad' : pos ? 'warn' : 'ok', stale ? 'brak ticków' : pos ? 'w pozycji' : 'czeka');
   let h = '';
-  if (bal) h += `<div class="big">${num(bal.wcspr)} <span class="mute">WCSPR</span></div>` + row('CSPR luzem', num(bal.cspr)) +
-    row('CD_LONG / CD_SHORT', `${num(bal.long)} / ${num(bal.short)}`) + row('Salda z', ago(bs.t));
-  else h += `<p class="mute">Brak odczytu sald (hoststat co 5 min).</p>`;
-  if (tick) h += row('Ostatni tick', `${ago(tick.t)} · TWAP ${tick.twap} · rynek ${tick.marketPrice}`) +
-    row('Wyrocznia', tick.healthy ? `${dot('ok')}zdrowa · ${esc(tick.samples)}` : `${dot('bad')}niezdrowa`) +
-    row('Pule long / short', `${num(tick.long, 0)} / ${num(tick.short, 0)}`);
-  const d = b.last_decision;
-  if (d) h += row('Decyzja', d.event === 'no-entry' ? `brak wejścia · long ${num(d.longEdge * 100)}% · short ${num(d.shortEdge * 100)}%` : `${esc(d.event)} ${esc(d.side)}`);
-  h += row('Trafność odczytu', b.hb_total ? `${b.hb_exact}/${b.hb_total} dokładnie (${num((b.hb_exact / b.hb_total) * 100, 0)}%)` : '–');
-  if (b.hb_recent.length) h += `<div class="spark" title="ostatnie odczyty: zielony = trafiony">${b.hb_recent.map((m) => `<i class="${m ? 'm' : ''}" style="height:${m ? 100 : 40}%"></i>`).join('')}</div>`;
-  if (b.trades.length || b.open) {
-    h += `<table style="margin-top:10px"><tr><th>Wejście</th><th>Strona</th><th>Stawka</th><th>Wartość</th><th>Gaz</th></tr>`;
-    for (const t of b.trades.slice().reverse()) h += `<tr><td>${esc(t.in_t.slice(5, 16).replace('T', ' '))}</td><td>${esc(t.side)}</td><td>${num(t.stake)}</td><td>${num(t.value)}</td><td>${num(t.gas)}</td></tr>`;
-    if (b.open) h += `<tr><td>${esc(b.open.in_t.slice(5, 16).replace('T', ' '))}</td><td>${esc(b.open.side)}</td><td>${num(b.open.stake)}</td><td>otwarta</td><td>${num(b.open.gas)}</td></tr>`;
-    h += `</table><p class="mute">„Wartość” to wycena bota przy wyjściu; faktyczna zmiana WCSPR bywa niższa.</p>`;
+  if (bal) {
+    h += `<div class="big">${num(bal.wcspr)} <small>WCSPR</small></div>` +
+      `<div class="lead">+ ${num(bal.cspr)} CSPR na gaz · salda ${ago(bs.t)}</div>`;
+    if (bal.long > 0 || bal.short > 0) h += kv('Pozycja', bal.long > 0 ? `long ${num(bal.long)} CD_LONG` : `short ${num(bal.short)} CD_SHORT`);
+  } else h += `<p class="mute">Brak odczytu sald (odświeża się co 5 min).</p>`;
+  if (tick) {
+    h += kv('Wyrocznia', tick.healthy ? `${dot('ok')}zdrowa` : `${dot('bad')}niezdrowa`, `odczyty ${esc(String(tick.samples).replace(/,/g, ' · '))} → TWAP ${tick.twap}`);
+    h += kv('Ostatni tick', ago(tick.t), `cena w rynku ${tick.marketPrice}`);
+    h += kv('Pule', `${num(tick.long, 0)} / ${num(tick.short, 0)}`, 'long / short, CSPR');
   }
-  if (b.problems.length) h += `<details open><summary>Problemy (${b.problems.length})</summary><div class="list">${b.problems.map((e) => `<div>${esc(e.t.slice(5, 16))} <b>${esc(e.event)}</b> ${esc(e.error || e.reason || '')}</div>`).join('')}</div></details>`;
+  const d = b.last_decision;
+  if (d) {
+    const why = d.reason === 'paused' ? 'pauza' : d.reason === 'edge-below-threshold' ? 'za mała przewaga' : d.reason;
+    h += d.event === 'no-entry'
+      ? kv('Decyzja', `brak wejścia`, `${esc(why)}<br>long ${pct(d.longEdge * 100)} · short ${pct(d.shortEdge * 100)}`)
+      : kv('Decyzja', `${esc(d.event)} ${esc(d.side)}`);
+  }
+  if (b.hb_total) {
+    h += kv('Trafność odczytu', `${b.hb_exact}/${b.hb_total} <span class="mute">(${num((b.hb_exact / b.hb_total) * 100, 0)}%)</span>`);
+    if (b.hb_recent.length) h += `<div class="spark" title="ostatnie odczyty; czerwony = pudło">${b.hb_recent.map((m) => `<i class="${m ? 'm' : ''}" style="height:${m ? 100 : 45}%"></i>`).join('')}</div>`;
+  }
+  if (b.trades.length || b.open) {
+    h += `<div class="sub">Transakcje</div><table><tr><th>Wejście</th><th>Strona</th><th>Wynik*</th><th>Gaz</th></tr>`;
+    for (const t of b.trades.slice().reverse()) {
+      const r = t.value - t.stake;
+      h += `<tr><td>${esc(new Date(t.in_t).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</td><td>${esc(t.side)}</td><td class="${r >= 0 ? 'pos' : 'neg'}">${signed(r)}</td><td>${num(t.gas)}</td></tr>`;
+    }
+    if (b.open) h += `<tr><td>${esc(new Date(b.open.in_t).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</td><td>${esc(b.open.side)}</td><td>otwarta</td><td>${num(b.open.gas)}</td></tr>`;
+    h += `</table><p class="note">* wycena bota przy wyjściu minus stawka, przed gazem; faktyczna zmiana WCSPR bywa niższa.</p>`;
+  }
+  if (b.problems.length) h += `<details open><summary>Problemy (${b.problems.length})</summary><div class="list">${b.problems.map((e) => `<div>${esc(e.t.slice(5, 16).replace('T', ' '))} <b>${esc(e.event)}</b> ${esc(e.error || e.reason || '')}</div>`).join('')}</div></details>`;
   if (bs.text) h += `<details><summary>Pełny status</summary><pre>${esc(bs.text)}</pre></details>`;
   $('bot-body').innerHTML = h;
 }
@@ -44,15 +68,15 @@ function cmds(c) {
   const paused = c.control ? c.control.paused !== false : false;
   const busy = c.queued.length > 0;
   if (paused) pill('bot-pill', 'warn', 'wejścia wstrzymane');
-  let h = `<div class="cmds">` +
-    `<button data-cmd="status"${busy ? ' disabled' : ''}>Odśwież status</button>` +
+  let h = '';
+  if (paused) h += `<div class="banner">Nowe wejścia wstrzymane${c.control.since ? ' od ' + esc(new Date(c.control.since).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })) : ''}. Otwarta pozycja nadal wyjdzie normalnie.</div>`;
+  h += `<div class="btns"><button data-cmd="status"${busy ? ' disabled' : ''}>Odśwież status</button>` +
     (paused ? `<button class="pri" data-cmd="resume"${busy ? ' disabled' : ''}>Wznów wejścia</button>`
             : `<button class="danger" data-cmd="pause"${busy ? ' disabled' : ''}>Wstrzymaj wejścia</button>`) + `</div>`;
-  if (paused) h += `<p class="mute">${dot('warn')}Nowe wejścia wstrzymane${c.control.since ? ' od ' + esc(new Date(c.control.since).toLocaleString('pl-PL')) : ''}. Otwarta pozycja nadal wyjdzie normalnie.</p>`;
-  if (busy) h += `<p class="mute">W kolejce: ${c.queued.map((q) => esc(q.cmd)).join(', ')} — serwer wykona w ciągu kilku sekund.</p>`;
-  h += `<p class="mute" id="cmd-msg">${esc(cmdMsg)}</p>`;
-  if (c.log.length) h += `<details><summary>Komendy (${c.log.length})</summary><div class="list">${c.log.slice().reverse().map((e) =>
-    `<div>${esc(e.t.slice(5, 16).replace('T', ' '))} ${dot(e.ok ? 'ok' : 'bad')}<b>${esc(e.cmd)}</b> ${esc(e.device || '')} · ${esc(e.took_s)} s<br><span class="mute">${esc(String(e.output || '').split('\n')[0].slice(0, 160))}</span></div>`).join('')}</div></details>`;
+  if (busy) h += `<p class="note">W kolejce: ${c.queued.map((q) => esc(q.cmd)).join(', ')} — serwer wykona w ciągu kilku sekund.</p>`;
+  h += `<p class="note" id="cmd-msg">${esc(cmdMsg)}</p>`;
+  if (c.log.length) h += `<details><summary>Historia komend (${c.log.length})</summary><div class="list">${c.log.slice().reverse().map((e) =>
+    `<div>${dot(e.ok ? 'ok' : 'bad')}<b>${esc(e.cmd)}</b> <span class="mute">${esc(e.t.slice(5, 16).replace('T', ' '))} · ${esc(e.device || '')}</span><br><span class="mute">${esc(String(e.output || '').split('\n')[0].slice(0, 160))}</span></div>`).join('')}</div></details>`;
   $('bot-cmd').innerHTML = h;
   for (const b of $('bot-cmd').querySelectorAll('button[data-cmd]')) b.onclick = () => runCmd(b.dataset.cmd);
 }
@@ -64,7 +88,7 @@ async function runCmd(cmd) {
     if (!r.id) return msg(`Błąd: ${r.error}`);
     if (!confirm(`${r.title}\n\n${r.warn}\n\nPotwierdzić? (ważne ${r.expires_s} s)`)) return msg('Anulowano.');
     const ok = await post('/api/command/confirm', { id: r.id });
-    msg(ok.ok ? `Wysłano: ${r.title}. Wynik pojawi się poniżej i jako powiadomienie.` : `Błąd: ${ok.error}`);
+    msg(ok.ok ? `Wysłano: ${r.title}. Wynik pojawi się w historii i jako powiadomienie.` : `Błąd: ${ok.error}`);
     load(); setTimeout(load, 5000); setTimeout(load, 25000);
   } catch (e) { msg(`Błąd: ${e.message}`); }
 }
@@ -76,11 +100,11 @@ function watch(w) {
   const recent = w.alerts.filter((a) => a.what && !a.what.startsWith('flop') && Date.now() - Date.parse(a.t) < 86400e3);
   pill('watch-pill', stale ? 'bad' : recent.length ? 'warn' : 'ok', stale ? 'nieaktualny' : recent.length ? `${recent.length} alarm(y) / 24 h` : 'spokój');
   const x = l.xdex || {}, s = l.scspr || {}, d = l.delta || {};
-  let h = row('Pomiar', ago(l.t)) +
-    row('xdex (FM ↔ CasperSwap)', x.error ? esc(x.error) : `${num(x.net)} CSPR netto <span class="mute">(próg 150)</span>`) +
-    row('sCSPR wobec kursu', s.error ? esc(s.error) : `${num(-s.discount_pct)}% · stake→sprzedaż ${num(s.stake_sell_net)} · kupno→unstake ${num(s.buy_unstake_net)}`) +
-    row('Delta long / short', d.error ? esc(d.error) : d.long ? `${num(d.long.dev_pct)}% / ${num(d.short.dev_pct)}%` : '–');
-  if (w.alerts.length) h += `<details><summary>Alarmy (${w.alerts.length})</summary><div class="list">${w.alerts.slice().reverse().map((a) => `<div>${esc(a.t.slice(5, 16))} <b>${esc(a.what)}</b> ${esc(a.net != null ? num(a.net) + ' CSPR' : a.status || (a.tags || []).join(', '))}</div>`).join('')}</div></details>`;
+  let h = `<div class="lead">Pomiar ${ago(l.t)} · co godzinę</div>`;
+  h += x.error ? kv('xdex', esc(x.error)) : kv('xdex', `${signed(x.net)} CSPR`, 'pętla Friendly Market ↔ CasperSwap · próg 150');
+  h += s.error ? kv('sCSPR', esc(s.error)) : kv('sCSPR', `${pct(-s.discount_pct)} wobec kursu`, `stake→sprzedaż ${signed(s.stake_sell_net)}<br>kupno→unstake ${signed(s.buy_unstake_net)}`);
+  h += d.error ? kv('Delta', esc(d.error)) : d.long ? kv('Delta', `${pct(d.long.dev_pct)} / ${pct(d.short.dev_pct)}`, 'pule CD_LONG / CD_SHORT wobec Delty') : '';
+  if (w.alerts.length) h += `<details><summary>Alarmy (${w.alerts.length})</summary><div class="list">${w.alerts.slice().reverse().map((a) => `<div><b>${esc(a.what)}</b> <span class="mute">${esc(a.t.slice(5, 16).replace('T', ' '))}</span><br>${esc(a.net != null ? num(a.net) + ' CSPR' : a.status || (a.tags || []).join(', '))}</div>`).join('')}</div></details>`;
   $('watch-body').innerHTML = h;
 }
 
@@ -88,43 +112,55 @@ function flop(w) {
   const f = (w.last || {}).flop || {}, st = w.flop_state || {};
   if (f.error) { pill('flop-pill', 'bad', 'błąd'); $('flop-body').innerHTML = `<p class="mute">${esc(f.error)}</p>`; return; }
   pill('flop-pill', f.scored ? 'warn' : 'ok', f.scored ? 'faza oceniana!' : 'nieoceniana');
-  $('flop-body').innerHTML = row('Status', esc(f.status || st.status || '–')) + row('Najnowsze wydania', esc((f.latest || []).join(', ') || '–')) +
-    `<p class="mute">${f.scored ? 'Pora zbudować agenta (osobny portfel, do zatwierdzenia).' : 'Aktywność jeszcze się nie liczy do airdropu.'}</p>`;
+  $('flop-body').innerHTML = `<div class="lead">${f.scored ? 'Pora zbudować agenta (osobny portfel, do zatwierdzenia).' : 'Aktywność jeszcze się nie liczy do airdropu.'}</div>` +
+    kv('Status', esc(f.status || st.status || '–')) + kv('Wydania', (f.latest || []).map(esc).join('<br>') || '–');
 }
 
 function host(hst, now) {
   if (!hst.t) { pill('host-pill', 'bad', 'brak danych'); $('host-body').innerHTML = '<p class="mute">hoststat nie działa.</p>'; return; }
   let bad = 0; let h = '';
   const sy = hst.system || {};
-  h += row('Uptime / obciążenie', `${dur(sy.uptime_s)} · ${(sy.load || []).map((v) => v.toFixed(2)).join(' ')}`) +
-    row('RAM wolne', `${num(sy.mem_avail_gb, 1)} / ${num(sy.mem_total_gb, 1)} GB`) +
-    row('Dysk', `${sy.disk_used_pct > 90 ? dot('bad') : sy.disk_used_pct > 80 ? dot('warn') : dot('ok')}${num(sy.disk_used_pct, 0)}% · wolne ${num(sy.disk_free_gb, 0)} GB`);
-  h += `<table style="margin-top:8px"><tr><th>pm2</th><th>status</th><th>od</th><th>↺</th><th>RAM</th></tr>`;
+  const disk = sy.disk_used_pct > 90 ? 'bad' : sy.disk_used_pct > 80 ? 'warn' : 'ok';
+  h += `<div class="lead">Działa ${dur(sy.uptime_s)} · obciążenie ${(sy.load || []).map((v) => v.toFixed(2)).join(' ')} · ${sy.cpus || '?'} rdzenie</div>`;
+  h += kv('Dysk', `${dot(disk)}${num(sy.disk_used_pct, 0)}% <span class="mute">· wolne ${num(sy.disk_free_gb, 0)} GB</span>`) +
+    kv('RAM wolne', `${num(sy.mem_avail_gb, 1)} <span class="mute">/ ${num(sy.mem_total_gb, 1)} GB</span>`);
+  h += `<div class="sub">Docker</div>`;
+  for (const c of Array.isArray(hst.docker) ? hst.docker : []) {
+    const ok = c.state === 'running'; if (!ok) bad++;
+    h += svc(ok ? 'ok' : 'bad', c.service, esc(ok ? updocker(c.status) : c.status));
+  }
+  h += `<div class="sub">pm2</div>`;
   for (const p of Array.isArray(hst.pm2) ? hst.pm2 : []) {
     const ok = p.status === 'online' || (p.cron && p.status === 'stopped' && !p.exit_code);
     if (!ok) bad++;
-    h += `<tr><td>${dot(ok ? 'ok' : 'bad')}${esc(p.name)}</td><td>${esc(p.cron ? `${p.status} · cron ${p.cron}` : p.status)}</td><td>${p.status === 'online' ? dur(now - p.uptime_since) : '–'}</td><td>${p.restarts}</td><td>${num(p.mem_mb, 0)} MB</td></tr>`;
+    const meta = p.cron ? `${cron(p.cron)}${p.status === 'stopped' && !p.exit_code ? '' : ' · ' + esc(p.status)}`
+      : p.status === 'online' ? `${dur(now - p.uptime_since)} · ${num(p.mem_mb, 0)} MB${p.restarts ? ` · ↺${p.restarts}` : ''}` : esc(p.status);
+    h += svc(ok ? 'ok' : 'bad', p.name, meta);
   }
-  h += `</table><table style="margin-top:8px"><tr><th>Docker</th><th>status</th></tr>`;
-  for (const c of Array.isArray(hst.docker) ? hst.docker : []) {
-    const ok = c.state === 'running'; if (!ok) bad++;
-    h += `<tr><td>${dot(ok ? 'ok' : 'bad')}${esc(c.service)}</td><td>${esc(c.status)}</td></tr>`;
-  }
-  h += `</table><table style="margin-top:8px"><tr><th>Strona</th><th>kod</th><th>czas</th></tr>`;
+  h += `<div class="sub">Strony</div>`;
   for (const s of hst.sites || []) {
     const ok = s.code && s.code < 500; if (!ok) bad++;
-    h += `<tr><td>${dot(ok ? (s.code < 400 ? 'ok' : 'warn') : 'bad')}${esc(s.url.replace(/^https?:\/\//, '').replace(/\/$/, ''))}</td><td>${esc(s.code ?? s.error)}</td><td>${s.ms} ms</td></tr>`;
+    h += svc(ok ? (s.code < 400 ? 'ok' : 'warn') : 'bad', s.url.replace(/^https?:\/\//, '').replace(/\/$/, ''), `${esc(s.code ?? s.error)} · ${s.ms} ms`);
   }
-  h += `</table><p class="mute">Dane z ${ago(hst.t)}.</p>`;
+  h += `<p class="note">Dane ${ago(hst.t)}.</p>`;
   const stale = now - hst.t > 300;
   pill('host-pill', stale || bad ? 'bad' : 'ok', stale ? 'nieaktualne' : bad ? `${bad} problem(y)` : 'wszystko działa');
   $('host-body').innerHTML = h;
 }
 
 function claude(c) {
-  if (!c || !c.installed) { pill('claude-pill', '', 'nie zainstalowana'); $('claude-body').innerHTML = '<p class="mute">Etap 3: sesja <code>claude remote-control</code> pod pm2.</p>'; return; }
-  pill('claude-pill', c.remote_control_running ? 'ok' : 'bad', c.remote_control_running ? 'działa' : 'nie działa');
-  $('claude-body').innerHTML = row('Sprawdzono', ago(c.t)) + `<pre>${esc(c.auth)}</pre>`;
+  if (!c || !c.installed) { pill('claude-pill', '', 'nie zainstalowana'); $('claude-body').innerHTML = '<p class="mute">Sesja <code>claude remote-control</code> pod pm2 nie jest zainstalowana.</p>'; return; }
+  const auth = c.auth || '';
+  const plan = (/Login method:\s*(.+)/.exec(auth) || [])[1];
+  const ends = (/Sign-in ends:\s*(.+)/.exec(auth) || [])[1];
+  const days = (() => { const m = /(\d{4}-\d{2}-\d{2})/.exec(ends || ''); return m ? Math.floor((Date.parse(m[1]) - Date.now()) / 86400e3) : null; })();
+  const warn = days !== null && days < 4;
+  pill('claude-pill', !c.remote_control_running ? 'bad' : warn ? 'warn' : 'ok', !c.remote_control_running ? 'nie działa' : warn ? 'zaloguj ponownie' : 'działa');
+  const range = ends ? esc(ends.replace(/^between /, '').replace(/ \(.*$/, '').replace(' and ', ' – ')) : '–';
+  $('claude-body').innerHTML = kv('Zdalna sesja', c.remote_control_running ? `${dot('ok')}działa` : `${dot('bad')}nie działa`, 'pm2 claude-rc') +
+    kv('Konto', esc((plan || '–').replace(/ account$/, ''))) +
+    kv('Logowanie wygasa', range, days !== null ? `za ok. ${days} dni${warn ? ' — zaloguj się ponownie przez ssh' : ''}` : '') +
+    `<details><summary>Szczegóły (${ago(c.t)})</summary><pre>${esc(auth)}</pre></details>`;
 }
 
 const standalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -151,13 +187,13 @@ function notify(s) {
   $('here').innerHTML = mine ? `${dot('ok')}To urządzenie (${esc(deviceLabel())}) dostaje powiadomienia.`
     : `${dot('warn')}To urządzenie (${esc(deviceLabel())}) nie ma włączonych powiadomień.`;
   $('sub').style.display = mine ? 'none' : '';
-  $('devices').innerHTML = s.device_list.map((d) => `<div class="dev"><span>${d.id === myId ? '<b>to urządzenie</b> · ' : ''}${esc(d.label)}<br><span class="mute">od ${d.added ? new Date(d.added * 1000).toLocaleDateString('pl-PL') : '?'}</span></span><button data-rm="${esc(d.id)}">usuń</button></div>`).join('');
+  $('devices').innerHTML = s.device_list.map((d) => `<div class="svc"><span class="n">${d.id === myId ? '<b>To urządzenie</b> · ' : ''}${esc(d.label)}<small>od ${d.added ? new Date(d.added * 1000).toLocaleDateString('pl-PL') : '?'}</small></span><button class="mini" data-rm="${esc(d.id)}">usuń</button></div>`).join('');
   for (const b of $('devices').querySelectorAll('button[data-rm]')) b.onclick = async () => {
     if (!confirm('Usunąć to urządzenie z powiadomień?')) return;
     if (b.dataset.rm === myId) { const reg = await navigator.serviceWorker.getRegistration('/'); const sub = reg && (await reg.pushManager.getSubscription()); if (sub) await sub.unsubscribe(); myId = null; }
     await post('/api/unsubscribe', { id: b.dataset.rm }); load();
   };
-  $('notify-body').innerHTML = s.pushes.length ? `<div class="list">${s.pushes.slice().reverse().map((p) => `<div>${esc(new Date(p.t * 1000).toLocaleString('pl-PL'))} <b>${esc(p.title)}</b> ${esc(p.body)}</div>`).join('')}</div>` : '<p class="mute">Jeszcze nic nie wysłano.</p>';
+  $('notify-body').innerHTML = s.pushes.length ? `<details><summary>Ostatnie powiadomienia (${s.pushes.length})</summary><div class="list">${s.pushes.slice().reverse().map((p) => `<div><b>${esc(p.title)}</b> <span class="mute">${esc(new Date(p.t * 1000).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</span><br><span class="mute">${esc(p.body)}</span></div>`).join('')}</div></details>` : '<p class="note">Jeszcze nic nie wysłano.</p>';
 }
 
 async function load() {
