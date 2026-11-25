@@ -1,0 +1,17 @@
+# Private sites, reachable only inside the tailnet: compose publishes :443 only on the server's Tailscale address.
+# No HTTP->HTTPS redirect (port 80 belongs to nginx on the host and is not published here).
+{
+	auto_https disable_redirects
+}
+
+https://panel.kubaplas.pl {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+		resolvers 1.1.1.1
+	}
+	reverse_proxy panel:8080
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+}

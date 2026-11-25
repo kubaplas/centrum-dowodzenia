@@ -1,0 +1,18 @@
+{
+  "id": "/",
+  "name": "Centrum Dowodzenia",
+  "short_name": "Centrum",
+  "description": "Bot, obserwator, FLOP i usługi serwera vps w jednym miejscu.",
+  "lang": "pl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0d1014",
+  "theme_color": "#111418",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

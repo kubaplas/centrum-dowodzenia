@@ -1,0 +1,277 @@
+"""Command panel: read-only view of the bot, watcher, FLOP and server services, plus Web Push alerts.
+
+Reads (read-only mount): /data/logs/bot.jsonl, /data/logs/watch.jsonl, /data/state.json, /data/flop_state.json,
+/data/host.json (written by hoststat.py on the host). Writes only /state (VAPID key, push subscriptions, offsets).
+Has no key, no Docker or pm2 socket, and sends no transactions. Listens on 127.0.0.1 via compose;
+reachable from devices through `tailscale serve`.
+
+Write actions (later): add them to COMMANDS as fixed, named operations with limits, executed by the host side.
+"""
+import calendar, hashlib, json, os, re, threading, time, traceback
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+DATA = os.environ.get('PANEL_DATA', '/data')
+STATE = os.environ.get('PANEL_STATE', '/state')
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
+PUBLIC_URL = os.environ.get('PANEL_PUBLIC_URL', 'https://localhost')
+PORT = int(os.environ.get('PANEL_PORT', '8080'))
+BOT_LOG = f'{DATA}/logs/bot.jsonl'
+WATCH_LOG = f'{DATA}/logs/watch.jsonl'
+HOST = f'{DATA}/host.json'
+
+# Bot events that deserve a push. *-failed and *-done are matched by suffix.
+BOT_PUSH = {'error', 'stuck', 'entry-blocked', 'exit-blocked', 'refuel-blocked', 'decision-skipped', 'start'}
+COOLDOWN_S = 3600          # same alert key at most once an hour
+BOT_STALE_S = 45 * 60      # no tick for this long -> bot looks dead
+HOST_STALE_S = 5 * 60
+
+os.makedirs(STATE, exist_ok=True)
+
+# ---------- helpers ----------
+def read_json(path, default=None):
+    try:
+        with open(path) as f: return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+def write_json(path, obj):
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f: json.dump(obj, f)
+    os.replace(tmp, path)
+
+def tail_jsonl(path, n=400):
+    """Last n parsed lines of a JSONL file (reads only the end of the file)."""
+    try:
+        with open(path, 'rb') as f:
+            f.seek(0, 2); size = f.tell(); f.seek(max(0, size - 400_000))
+            lines = f.read().decode('utf-8', 'replace').splitlines()[-n:]
+    except OSError:
+        return []
+    out = []
+    for l in lines:
+        try: out.append(json.loads(l))
+        except ValueError: pass
+    return out
+
+def ts(s):
+    """ISO time from the logs -> unix seconds."""
+    try: return calendar.timegm(time.strptime(s[:19], '%Y-%m-%dT%H:%M:%S'))
+    except Exception: return 0
+
+# ---------- push ----------
+_lock = threading.Lock()
+
+def vapid():
+    from py_vapid import Vapid01
+    from cryptography.hazmat.primitives import serialization
+    import base64
+    path = f'{STATE}/vapid.pem'
+    if not os.path.exists(path):
+        v = Vapid01(); v.generate_keys(); v.save_key(path)
+    v = Vapid01.from_file(path)
+    pub = v.public_key.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    return path, base64.urlsafe_b64encode(pub).decode().rstrip('=')
+
+def subs():
+    return read_json(f'{STATE}/subs.json', [])
+
+def sub_id(endpoint):
+    """Short public id of a subscription; the endpoint itself (a push capability URL) never leaves the server."""
+    return hashlib.sha256(endpoint.encode()).hexdigest()[:12]
+
+def push(title, body, key=None, url='/'):
+    """Send a Web Push to every subscribed device. Dead subscriptions are dropped."""
+    from pywebpush import webpush, WebPushException
+    with _lock:
+        sent = read_json(f'{STATE}/sent.json', {})
+        if key and time.time() - sent.get(key, 0) < COOLDOWN_S: return 0
+        path, _ = vapid(); keep = []; n = 0
+        for s in subs():
+            try:
+                webpush(s, json.dumps({'title': title, 'body': body[:300], 'url': url}), vapid_private_key=path,
+                        vapid_claims={'sub': PUBLIC_URL}, ttl=6 * 3600)
+                keep.append(s); n += 1
+            except WebPushException as e:
+                code = getattr(e.response, 'status_code', None)
+                if code not in (404, 410): keep.append(s)
+                print('push error', code, str(e)[:200], flush=True)
+            except Exception as e:
+                keep.append(s); print('push error', e, flush=True)
+        write_json(f'{STATE}/subs.json', keep)
+        if key: sent[key] = time.time(); write_json(f'{STATE}/sent.json', sent)
+        hist = read_json(f'{STATE}/pushes.json', [])
+        hist = (hist + [{'t': int(time.time()), 'title': title, 'body': body[:300], 'devices': n}])[-50:]
+        write_json(f'{STATE}/pushes.json', hist)
+        return n
+
+def short(d, skip=('t', 'event', 'what', 'hash', 'account')):
+    return ', '.join(f'{k}={round(v, 2) if isinstance(v, float) else v}' for k, v in d.items() if k not in skip)[:280]
+
+# ---------- alert loop ----------
+def new_lines(path, name, offsets):
+    """Lines appended since the last call. The first call starts at the end (no backlog spam)."""
+    try: size = os.path.getsize(path)
+    except OSError: return []
+    pos = offsets.get(name)
+    if pos is None or pos > size: offsets[name] = size; return []
+    with open(path, 'rb') as f:
+        f.seek(pos); chunk = f.read()
+    end = chunk.rfind(b'\n') + 1
+    offsets[name] = pos + end
+    out = []
+    for l in chunk[:end].decode('utf-8', 'replace').splitlines():
+        try: out.append(json.loads(l))
+        except ValueError: pass
+    return out
+
+def check_alerts(mem):
+    off = read_json(f'{STATE}/offsets.json', {})
+    for e in new_lines(WATCH_LOG, 'watch', off):
+        if e.get('event') == 'alert':
+            push(f"Obserwator: {e.get('what')}", short(e), url='/#watch')
+        elif e.get('event') == 'error':
+            push('Obserwator: błąd', e.get('trace', '')[-200:], key='watch-error', url='/#watch')
+    for e in new_lines(BOT_LOG, 'bot', off):
+        ev = e.get('event', '')
+        if ev.endswith('-done') and ev in ('enter-done', 'exit-done'):
+            push(f'Bot: {ev}', short(e), url='/#bot')
+        elif ev.endswith('-failed') or ev in BOT_PUSH:
+            push(f'Bot: {ev}', short(e), key=None if ev != 'start' else 'bot-start', url='/#bot')
+    write_json(f'{STATE}/offsets.json', off)
+
+    now = time.time()
+    host = read_json(HOST)
+    problems = {}
+    if not host or now - host.get('t', 0) > HOST_STALE_S:
+        problems['host-stale'] = 'Kolektor hoststat nie pisze danych (pm2: panel-hoststat).'
+    else:
+        for p in host.get('pm2') or []:
+            if not isinstance(p, dict): continue
+            bad = p['status'] == 'errored' or (not p.get('cron') and p['status'] != 'online') or \
+                  (p.get('cron') and p['status'] == 'stopped' and p.get('exit_code') not in (0, None))
+            if bad: problems[f"pm2-{p['name']}"] = f"{p['name']}: {p['status']} (exit {p.get('exit_code')})"
+        for c in host.get('docker') or []:
+            if isinstance(c, dict) and c.get('state') != 'running':
+                problems[f"docker-{c['service']}"] = f"kontener {c['service']}: {c.get('status')}"
+        for s in host.get('sites') or []:
+            if s.get('code') is None or s['code'] >= 500:
+                problems[f"site-{s['url']}"] = f"{s['url']}: {s.get('code') or s.get('error')}"
+        sy = host.get('system', {})
+        if sy.get('disk_used_pct', 0) > 90: problems['disk'] = f"dysk zajęty w {sy['disk_used_pct']}%"
+        cl = host.get('claude') or {}
+        m = re.search(r'Sign-in ends[^\n]*?(\d{4}-\d{2}-\d{2})', cl.get('auth') or '')
+        if m and ts(m.group(1) + 'T00:00:00') - now < 3 * 86400:
+            problems['claude-login'] = f'Logowanie Claude na serwerze wygasa {m.group(1)}.'
+    ticks = [e for e in tail_jsonl(BOT_LOG, 200) if e.get('event') == 'tick']
+    if ticks and now - ts(ticks[-1]['t']) > BOT_STALE_S:
+        problems['bot-stale'] = f"Bot nie zapisał ticku od {ticks[-1]['t'][:16]}."
+    # Two consecutive checks before alerting, and a recovery notice when it clears.
+    seen = mem.setdefault('seen', {})
+    for k, msg in problems.items():
+        seen[k] = seen.get(k, 0) + 1
+        if seen[k] == 2: push('Problem: ' + k, msg, key='p-' + k, url='/#host')
+    for k in list(seen):
+        if k not in problems:
+            if seen[k] >= 2: push('OK: ' + k, 'Wróciło do normy.', url='/#host')
+            del seen[k]
+
+def alert_loop():
+    mem = {}
+    while True:
+        try: check_alerts(mem)
+        except Exception: print(traceback.format_exc(), flush=True)
+        time.sleep(30)
+
+# ---------- state for the page ----------
+def bot_view():
+    ev = tail_jsonl(BOT_LOG, 3000)
+    last = {}
+    for e in ev: last[e.get('event')] = e
+    hbs = [e for e in ev if e.get('event') == 'heartbeat' and 'miss' in e]
+    trades, open_t = [], None
+    for e in ev:
+        if e.get('event') == 'enter-done' and not e.get('error'): open_t = {'side': e['side'], 'in_t': e['t'], 'stake': e['stake'], 'gas': e.get('gas', 0)}
+        elif e.get('event') == 'exit-done' and open_t and not e.get('error'):
+            open_t.update(out_t=e['t'], value=e.get('value'), gas=open_t['gas'] + e.get('gas', 0), reason=e.get('reason'))
+            trades.append(open_t); open_t = None
+    problems = [e for e in ev if e.get('event', '').endswith('-failed') or e.get('event') in BOT_PUSH - {'start'}][-10:]
+    return {'last_tick': last.get('tick'), 'last_decision': last.get('no-entry') or last.get('enter-done'),
+            'last_heartbeat': last.get('heartbeat'), 'start': last.get('start'),
+            'hb_exact': sum(1 for e in hbs if e['miss'] == 0), 'hb_total': len(hbs),
+            'hb_recent': [e['miss'] for e in hbs[-48:]],
+            'trades': trades[-20:], 'open': open_t, 'problems': problems, 'state': read_json(f'{DATA}/state.json')}
+
+def watch_view():
+    ev = tail_jsonl(WATCH_LOG, 500)
+    recs = [e for e in ev if e.get('event') == 'watch']
+    last = recs[-1] if recs else None
+    series = [{'t': e['t'], 'xdex': (e.get('xdex') or {}).get('net'), 'scspr': (e.get('scspr') or {}).get('discount_pct'),
+               'delta_long': ((e.get('delta') or {}).get('long') or {}).get('dev_pct'),
+               'delta_short': ((e.get('delta') or {}).get('short') or {}).get('dev_pct')} for e in recs[-72:]]
+    return {'last': last, 'alerts': [e for e in ev if e.get('event') == 'alert'][-20:], 'series': series,
+            'flop_state': read_json(f'{DATA}/flop_state.json')}
+
+def state():
+    host = read_json(HOST) or {}
+    bs = host.get('bot_status') or {}
+    m = re.search(r'Balances\s+([\d,.]+) CSPR \| ([\d,.]+) WCSPR \| ([\d,.]+) CD_LONG \| ([\d,.]+) CD_SHORT', bs.get('text', ''))
+    if m: bs['balances'] = dict(zip(('cspr', 'wcspr', 'long', 'short'), (float(x.replace(',', '')) for x in m.groups())))
+    return {'now': int(time.time()), 'bot': bot_view(), 'watch': watch_view(), 'host': host,
+            'pushes': read_json(f'{STATE}/pushes.json', [])[-10:], 'devices': len(subs()),
+            'device_list': [{'id': sub_id(s['endpoint']), 'label': s.get('label', 'urządzenie'), 'added': s.get('added')} for s in subs()]}
+
+# ---------- http ----------
+TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.json': 'application/json',
+         '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.png': 'image/png'}
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def send(self, code, body, ctype='application/json'):
+        b = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', ctype); self.send_header('Content-Length', str(len(b)))
+        self.send_header('Cache-Control', 'no-store'); self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
+        self.end_headers(); self.wfile.write(b)
+
+    def do_GET(self):
+        p = self.path.split('?')[0]
+        if p == '/api/state': return self.send(200, state())
+        if p == '/api/vapid': return self.send(200, {'key': vapid()[1]})
+        name = 'index.html' if p == '/' else p.lstrip('/')
+        f = os.path.realpath(os.path.join(STATIC, name))
+        if not f.startswith(STATIC + os.sep) or not os.path.isfile(f): return self.send(404, {'error': 'not found'})
+        with open(f, 'rb') as fh: self.send(200, fh.read(), TYPES.get(os.path.splitext(f)[1], 'application/octet-stream'))
+
+    def do_POST(self):
+        # Custom header forces a CORS preflight, which we never answer: blocks cross-site POSTs.
+        if self.headers.get('X-Panel') != '1': return self.send(403, {'error': 'forbidden'})
+        n = int(self.headers.get('Content-Length') or 0)
+        if n > 10_000: return self.send(413, {'error': 'too large'})
+        try: body = json.loads(self.rfile.read(n) or b'{}')
+        except ValueError: return self.send(400, {'error': 'bad json'})
+        p = self.path.split('?')[0]
+        if p == '/api/subscribe':
+            s = body.get('subscription') or {}
+            if not str(s.get('endpoint', '')).startswith('https://') or 'keys' not in s: return self.send(400, {'error': 'bad subscription'})
+            label = re.sub(r'[^\w ·.()/-]', '', str(body.get('label', '')), flags=re.U)[:60] or 'urządzenie'
+            with _lock:
+                cur = [x for x in subs() if x.get('endpoint') != s['endpoint']] + \
+                      [{'endpoint': s['endpoint'], 'keys': s['keys'], 'label': label, 'added': int(time.time())}]
+                write_json(f'{STATE}/subs.json', cur[-10:])
+            return self.send(200, {'ok': True, 'devices': len(cur[-10:]), 'id': sub_id(s['endpoint'])})
+        if p == '/api/unsubscribe':
+            with _lock:
+                cur = subs(); keep = [x for x in cur if sub_id(x['endpoint']) != body.get('id')]
+                write_json(f'{STATE}/subs.json', keep)
+            return self.send(200, {'ok': True, 'removed': len(cur) - len(keep)})
+        if p == '/api/test-push':
+            return self.send(200, {'sent': push('Centrum Dowodzenia: test', 'Powiadomienia działają.', url='/')})
+        return self.send(404, {'error': 'not found'})
+
+if __name__ == '__main__':
+    vapid()
+    threading.Thread(target=alert_loop, daemon=True).start()
+    print(f'panel on :{PORT}', flush=True)
+    ThreadingHTTPServer(('0.0.0.0', PORT), H).serve_forever()
