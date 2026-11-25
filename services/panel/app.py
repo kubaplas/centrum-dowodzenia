@@ -5,7 +5,9 @@ Reads (read-only mount): /data/logs/bot.jsonl, /data/logs/watch.jsonl, /data/sta
 Has no key, no Docker or pm2 socket, and sends no transactions. Listens on 127.0.0.1 via compose;
 reachable from devices through `tailscale serve`.
 
-Write actions (later): add them to COMMANDS as fixed, named operations with limits, executed by the host side.
+Commands: a closed list (COMMANDS). A request must be confirmed by a second POST within CONFIRM_S, then it is dropped
+into /state/cmd/ and executed by hoststat.py on the host, which also writes /data/logs/commands.jsonl.
+The panel itself still runs nothing and sends no transactions.
 """
 import calendar, hashlib, json, os, re, threading, time, traceback
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -18,6 +20,18 @@ PORT = int(os.environ.get('PANEL_PORT', '8080'))
 BOT_LOG = f'{DATA}/logs/bot.jsonl'
 WATCH_LOG = f'{DATA}/logs/watch.jsonl'
 HOST = f'{DATA}/host.json'
+CMD_LOG = f'{DATA}/logs/commands.jsonl'
+CONTROL = f'{DATA}/control.json'
+CMD_DIR = f'{STATE}/cmd'
+
+# Must match COMMANDS in hoststat.py. Only these names are ever queued.
+COMMANDS = {
+    'status': {'title': 'Odśwież status bota', 'warn': 'Odczyt sald i decyzji z łańcucha (ok. 20 s). Nic nie wysyła.'},
+    'pause':  {'title': 'Wstrzymaj nowe wejścia', 'warn': 'Bot nie otworzy nowej pozycji. Otwarta pozycja nadal wyjdzie według zwykłych reguł.'},
+    'resume': {'title': 'Wznów wejścia', 'warn': 'Bot znów może otwierać pozycje (transakcje na żywo, 3000 WCSPR).'},
+}
+CONFIRM_S = 60
+_pending = {}   # id -> {'cmd', 't', 'device'}; in memory, so a panel restart cancels unconfirmed requests
 
 # Bot events that deserve a push. *-failed and *-done are matched by suffix.
 BOT_PUSH = {'error', 'stuck', 'entry-blocked', 'exit-blocked', 'refuel-blocked', 'decision-skipped', 'start'}
@@ -26,6 +40,7 @@ BOT_STALE_S = 45 * 60      # no tick for this long -> bot looks dead
 HOST_STALE_S = 5 * 60
 
 os.makedirs(STATE, exist_ok=True)
+os.makedirs(CMD_DIR, exist_ok=True)
 
 # ---------- helpers ----------
 def read_json(path, default=None):
@@ -137,6 +152,10 @@ def check_alerts(mem):
             push(f'Bot: {ev}', short(e), url='/#bot')
         elif ev.endswith('-failed') or ev in BOT_PUSH:
             push(f'Bot: {ev}', short(e), key=None if ev != 'start' else 'bot-start', url='/#bot')
+    for e in new_lines(CMD_LOG, 'commands', off):
+        if e.get('event') == 'command':
+            title = COMMANDS.get(e.get('cmd'), {}).get('title', e.get('cmd'))
+            push(f"Komenda: {title}", ('wykonana. ' if e.get('ok') else 'NIEUDANA. ') + str(e.get('output', ''))[-200:], url='/#bot')
     write_json(f'{STATE}/offsets.json', off)
 
     now = time.time()
@@ -211,12 +230,20 @@ def watch_view():
     return {'last': last, 'alerts': [e for e in ev if e.get('event') == 'alert'][-20:], 'series': series,
             'flop_state': read_json(f'{DATA}/flop_state.json')}
 
+def commands_view():
+    queued = []
+    for f in sorted(os.listdir(CMD_DIR)):
+        r = read_json(os.path.join(CMD_DIR, f)) if f.endswith('.json') else None
+        if r: queued.append({'id': r.get('id'), 'cmd': r.get('cmd'), 'confirmed': r.get('confirmed')})
+    log = [{k: e.get(k) for k in ('t', 'cmd', 'ok', 'device', 'took_s', 'output')} for e in tail_jsonl(CMD_LOG, 30) if e.get('event') == 'command']
+    return {'list': {k: v for k, v in COMMANDS.items()}, 'queued': queued, 'log': log[-15:], 'control': read_json(CONTROL)}
+
 def state():
     host = read_json(HOST) or {}
     bs = host.get('bot_status') or {}
     m = re.search(r'Balances\s+([\d,.]+) CSPR \| ([\d,.]+) WCSPR \| ([\d,.]+) CD_LONG \| ([\d,.]+) CD_SHORT', bs.get('text', ''))
     if m: bs['balances'] = dict(zip(('cspr', 'wcspr', 'long', 'short'), (float(x.replace(',', '')) for x in m.groups())))
-    return {'now': int(time.time()), 'bot': bot_view(), 'watch': watch_view(), 'host': host,
+    return {'now': int(time.time()), 'bot': bot_view(), 'watch': watch_view(), 'host': host, 'commands': commands_view(),
             'pushes': read_json(f'{STATE}/pushes.json', [])[-10:], 'devices': len(subs()),
             'device_list': [{'id': sub_id(s['endpoint']), 'label': s.get('label', 'urządzenie'), 'added': s.get('added')} for s in subs()]}
 
@@ -266,6 +293,26 @@ class H(BaseHTTPRequestHandler):
                 cur = subs(); keep = [x for x in cur if sub_id(x['endpoint']) != body.get('id')]
                 write_json(f'{STATE}/subs.json', keep)
             return self.send(200, {'ok': True, 'removed': len(cur) - len(keep)})
+        if p == '/api/command':
+            cmd = body.get('cmd')
+            if cmd not in COMMANDS: return self.send(400, {'error': 'nieznana komenda'})
+            now = time.time()
+            with _lock:
+                for k in [k for k, v in _pending.items() if now - v['t'] > CONFIRM_S]: del _pending[k]
+                if len(_pending) >= 5: return self.send(429, {'error': 'za dużo niepotwierdzonych próśb'})
+                rid = time.strftime('%Y%m%dT%H%M%S', time.gmtime(now)) + '-' + os.urandom(4).hex()
+                _pending[rid] = {'cmd': cmd, 't': now, 'device': re.sub(r'[^\w ·.()/-]', '', str(body.get('device', '')), flags=re.U)[:60]}
+            return self.send(200, {'id': rid, 'cmd': cmd, 'expires_s': CONFIRM_S, **COMMANDS[cmd]})
+        if p == '/api/command/confirm':
+            now = time.time()
+            with _lock:
+                req = _pending.pop(str(body.get('id', '')), None)
+                if not req or now - req['t'] > CONFIRM_S: return self.send(410, {'error': 'prośba wygasła albo nie istnieje — kliknij jeszcze raz'})
+                if any(f.endswith('.json') for f in os.listdir(CMD_DIR)): return self.send(409, {'error': 'inna komenda czeka jeszcze w kolejce'})
+                rid = str(body['id'])
+                write_json(os.path.join(CMD_DIR, rid + '.json'), {'id': rid, 'cmd': req['cmd'], 'requested': req['t'], 'confirmed': now,
+                                                                  'device': req['device'], 'status': 'queued'})
+            return self.send(200, {'ok': True, 'id': rid, 'queued': req['cmd']})
         if p == '/api/test-push':
             return self.send(200, {'sent': push('Centrum Dowodzenia: test', 'Powiadomienia działają.', url='/')})
         return self.send(404, {'error': 'not found'})

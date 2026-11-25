@@ -6,6 +6,10 @@ container reads read-only. The panel never gets the pm2 or Docker socket.
 
 Environment variables (pm2 environment, the server's own copy): none required. Optional: PANEL_SITES (comma-separated URLs).
 Writes no secrets: pm2 environments are dropped, and only name/status/numbers are kept.
+
+It is also the only place where panel commands run. The panel (no sockets, read-only data) drops confirmed requests
+into state/panel/cmd/<id>.json; this loop picks them up every few seconds, runs only the names in COMMANDS, writes
+data/logs/commands.jsonl and deletes the request. Nothing in a request is passed to a shell; only `cmd` is looked up.
 """
 import json, os, shutil, subprocess, time, urllib.request, urllib.error
 
@@ -17,6 +21,12 @@ PM2 = os.environ.get('PM2_BIN') or shutil.which('pm2') or os.path.expanduser('~/
 CLAUDE = os.path.expanduser('~/.local/bin/claude')
 BOT_STATUS_EVERY = 300
 CLAUDE_EVERY = 600
+COLLECT_EVERY = 60
+CMD_DIR = os.path.join(PROJECT, 'state', 'panel', 'cmd')
+CMD_LOG = os.path.join(PROJECT, 'data', 'logs', 'commands.jsonl')
+CONTROL = os.path.join(PROJECT, 'data', 'control.json')   # read by the bot (CONTROL_FILE) before every entry
+CMD_MAX_AGE_S = 300      # a confirmed request older than this is dropped, not run
+CMD_MAX_PER_HOUR = 20
 
 def run(cmd, timeout=60, cwd=PROJECT):
     try:
@@ -80,18 +90,81 @@ def claude_status():
     return {'installed': True, 't': int(time.time()), 'auth': (out or err)[-800:],
             'remote_control_running': any('remote-control' in l and 'pgrep' not in l for l in rc_out.splitlines())}
 
+# ---------- panel commands (closed list) ----------
+def write_atomic(path, obj):
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f: json.dump(obj, f)
+    os.replace(tmp, path)
+
+def iso(t=None): return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t))
+
+def set_pause(paused):
+    def go(cache):
+        write_atomic(CONTROL, {'paused': paused, 'since': iso(), 'by': 'panel'})
+        return True, ('Nowe wejścia wstrzymane. Otwarta pozycja nadal wyjdzie według zwykłych reguł.' if paused
+                      else 'Nowe wejścia wznowione od najbliższej decyzji bota.')
+    return go
+
+def cmd_status(cache):
+    cache['bot_status'] = bot_status()
+    return cache['bot_status']['ok'], cache['bot_status']['text']
+
+# name -> function(cache) -> (ok, output). Adding a command = adding it here AND in the panel's COMMANDS.
+COMMANDS = {'status': cmd_status, 'pause': set_pause(True), 'resume': set_pause(False)}
+
+def recent_runs(seconds):
+    n = 0; cut = time.time() - seconds
+    try:
+        with open(CMD_LOG) as f:
+            for l in f.readlines()[-200:]:
+                try: n += json.loads(l).get('ts', 0) >= cut
+                except ValueError: pass
+    except OSError: pass
+    return n
+
+def process_commands(cache):
+    """Runs queued, confirmed requests from the panel. Returns True if anything ran (host.json gets rewritten)."""
+    try: names = sorted(f for f in os.listdir(CMD_DIR) if f.endswith('.json'))
+    except OSError: return False
+    ran = False
+    for name in names:
+        path = os.path.join(CMD_DIR, name)
+        try:
+            with open(path) as f: req = json.load(f)
+        except (OSError, ValueError):
+            req = {}
+        cmd = str(req.get('cmd', ''))[:20]; rid = str(req.get('id', name[:-5]))[:32]
+        now = time.time()
+        if req.get('status') != 'queued': ok, out = False, 'odrzucona: zły format prośby'
+        elif cmd not in COMMANDS: ok, out = False, f'odrzucona: nieznana komenda {cmd!r}'
+        elif now - float(req.get('confirmed', 0)) > CMD_MAX_AGE_S: ok, out = False, 'odrzucona: prośba przeterminowana'
+        elif recent_runs(3600) >= CMD_MAX_PER_HOUR: ok, out = False, f'odrzucona: limit {CMD_MAX_PER_HOUR} komend na godzinę'
+        else:
+            try: ok, out = COMMANDS[cmd](cache)
+            except Exception as e: ok, out = False, f'{type(e).__name__}: {e}'
+        line = {'t': iso(now), 'ts': int(now), 'event': 'command', 'id': rid, 'cmd': cmd, 'ok': bool(ok),
+                'device': str(req.get('device', ''))[:60], 'took_s': round(time.time() - now, 1), 'output': str(out)[-3000:]}
+        os.makedirs(os.path.dirname(CMD_LOG), exist_ok=True)
+        with open(CMD_LOG, 'a') as f: f.write(json.dumps(line) + '\n')
+        try: os.remove(path)
+        except OSError: pass
+        ran = True
+    return ran
+
 def main():
-    last_bot = last_claude = 0; cache = {}
+    last_bot = last_claude = last_collect = 0; cache = {}
     while True:
         now = time.time()
-        if now - last_bot >= BOT_STATUS_EVERY: cache['bot_status'] = bot_status(); last_bot = now
-        if now - last_claude >= CLAUDE_EVERY: cache['claude'] = claude_status(); last_claude = now
-        rec = {'t': int(now), 'pm2': pm2_list(), 'docker': docker_list(), 'sites': [site(u) for u in SITES], 'system': system(), **cache}
-        tmp = OUT + '.tmp'
-        with open(tmp, 'w') as f: json.dump(rec, f)
-        os.replace(tmp, OUT)
-        if '--once' in os.sys.argv: return print(json.dumps(rec, indent=1)[:4000])
-        time.sleep(max(5, 60 - (time.time() - now)))
+        ran = process_commands(cache)
+        if ran or now - last_collect >= COLLECT_EVERY or '--once' in os.sys.argv:
+            if now - last_bot >= BOT_STATUS_EVERY:
+                cache['bot_status'] = bot_status(); last_bot = now
+            if now - last_claude >= CLAUDE_EVERY: cache['claude'] = claude_status(); last_claude = now
+            rec = {'t': int(now), 'pm2': pm2_list(), 'docker': docker_list(), 'sites': [site(u) for u in SITES], 'system': system(), **cache}
+            write_atomic(OUT, rec)
+            last_collect = now
+            if '--once' in os.sys.argv: return print(json.dumps(rec, indent=1)[:4000])
+        time.sleep(3)
 
 if __name__ == '__main__':
     main()

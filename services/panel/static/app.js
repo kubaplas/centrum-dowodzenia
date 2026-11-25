@@ -39,6 +39,36 @@ function bot(b, host) {
   $('bot-body').innerHTML = h;
 }
 
+let cmdMsg = '';
+function cmds(c) {
+  const paused = c.control ? c.control.paused !== false : false;
+  const busy = c.queued.length > 0;
+  if (paused) pill('bot-pill', 'warn', 'wejścia wstrzymane');
+  let h = `<div class="cmds">` +
+    `<button data-cmd="status"${busy ? ' disabled' : ''}>Odśwież status</button>` +
+    (paused ? `<button class="pri" data-cmd="resume"${busy ? ' disabled' : ''}>Wznów wejścia</button>`
+            : `<button class="danger" data-cmd="pause"${busy ? ' disabled' : ''}>Wstrzymaj wejścia</button>`) + `</div>`;
+  if (paused) h += `<p class="mute">${dot('warn')}Nowe wejścia wstrzymane${c.control.since ? ' od ' + esc(new Date(c.control.since).toLocaleString('pl-PL')) : ''}. Otwarta pozycja nadal wyjdzie normalnie.</p>`;
+  if (busy) h += `<p class="mute">W kolejce: ${c.queued.map((q) => esc(q.cmd)).join(', ')} — serwer wykona w ciągu kilku sekund.</p>`;
+  h += `<p class="mute" id="cmd-msg">${esc(cmdMsg)}</p>`;
+  if (c.log.length) h += `<details><summary>Komendy (${c.log.length})</summary><div class="list">${c.log.slice().reverse().map((e) =>
+    `<div>${esc(e.t.slice(5, 16).replace('T', ' '))} ${dot(e.ok ? 'ok' : 'bad')}<b>${esc(e.cmd)}</b> ${esc(e.device || '')} · ${esc(e.took_s)} s<br><span class="mute">${esc(String(e.output || '').split('\n')[0].slice(0, 160))}</span></div>`).join('')}</div></details>`;
+  $('bot-cmd').innerHTML = h;
+  for (const b of $('bot-cmd').querySelectorAll('button[data-cmd]')) b.onclick = () => runCmd(b.dataset.cmd);
+}
+
+async function runCmd(cmd) {
+  const msg = (t) => { cmdMsg = t; const e = $('cmd-msg'); if (e) e.textContent = t; };
+  try {
+    const r = await post('/api/command', { cmd, device: deviceLabel() });
+    if (!r.id) return msg(`Błąd: ${r.error}`);
+    if (!confirm(`${r.title}\n\n${r.warn}\n\nPotwierdzić? (ważne ${r.expires_s} s)`)) return msg('Anulowano.');
+    const ok = await post('/api/command/confirm', { id: r.id });
+    msg(ok.ok ? `Wysłano: ${r.title}. Wynik pojawi się poniżej i jako powiadomienie.` : `Błąd: ${ok.error}`);
+    load(); setTimeout(load, 5000); setTimeout(load, 25000);
+  } catch (e) { msg(`Błąd: ${e.message}`); }
+}
+
 function watch(w) {
   const l = w.last;
   if (!l) { pill('watch-pill', 'bad', 'brak danych'); $('watch-body').innerHTML = ''; return; }
@@ -133,7 +163,7 @@ function notify(s) {
 async function load() {
   try {
     const s = await (await fetch('/api/state', { cache: 'no-store' })).json();
-    bot(s.bot, s.host); watch(s.watch); flop(s.watch); host(s.host, s.now); claude(s.host.claude); notify(s);
+    bot(s.bot, s.host); cmds(s.commands); watch(s.watch); flop(s.watch); host(s.host, s.now); claude(s.host.claude); notify(s);
     $('upd').textContent = `odświeżono ${new Date().toLocaleTimeString('pl-PL')}`;
   } catch (e) { $('upd').textContent = `błąd: ${e.message}`; }
 }
