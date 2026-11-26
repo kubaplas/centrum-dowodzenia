@@ -33,6 +33,9 @@ function bot(b, host) {
       `<div class="lead">+ ${num(bal.cspr)} CSPR na gaz · salda ${ago(bs.t)}</div>`;
     if (bal.long > 0 || bal.short > 0) h += kv('Pozycja', bal.long > 0 ? `long ${num(bal.long)} CD_LONG` : `short ${num(bal.short)} CD_SHORT`);
   } else h += `<p class="mute">Brak odczytu sald (odświeża się co 5 min).</p>`;
+  const p = b.pnl;
+  if (p && p.base) h += kv('Wynik od startu', `<b class="${p.net >= 0 ? 'pos' : 'neg'}">${signed(p.net)} CSPR</b>`,
+    `${p.actual != null ? `saldo WCSPR ${signed(p.actual)} wobec ${num(p.base, 0)}` : `w pozycji; wycena wyjść ${signed(p.estimate)}`} · gaz −${num(p.gas)} · ${p.trades} transakcji`);
   if (tick) {
     h += kv('Wyrocznia', tick.healthy ? `${dot('ok')}zdrowa` : `${dot('bad')}niezdrowa`, `odczyty ${esc(String(tick.samples).replace(/,/g, ' · '))} → TWAP ${tick.twap}`);
     h += kv('Ostatni tick', ago(tick.t), `cena w rynku ${tick.marketPrice}`);
@@ -75,6 +78,8 @@ function scspr(x) {
     h += `<div class="big">${pct(prem)} <small>pula wobec kursu</small></div>` +
       `<div class="lead">cena ${num(t.price, 4)} · kurs ${num(t.rate, 4)} · ${ago(t.t)}</div>` +
       kv('Zapas', `${num(t.scspr)} sCSPR`, `${num(t.native)} CSPR luzem (rezerwa ${num(st.nativeReserve, 0)})`) +
+      (x.pnl ? kv('Wynik od startu', `<b class="${x.pnl.net >= 0 ? 'pos' : 'neg'}">${signed(x.pnl.net)} CSPR</b>`,
+        `transakcje ${signed(x.pnl.trading)} (${x.pnl.trades} udanych, ${x.pnl.failed} nieudanych) · uruchomienie −${num(x.pnl.setup)}`) : '') +
       kv('Dziś', `${t.txs} transakcji`, `nieudane ${t.failed} · gaz ${num(t.gas)} CSPR`) +
       kv('Rozjazdy > 1% (24 h)', `${x.gaps24}`, x.max_gap24 != null ? `największy ${num(x.max_gap24)}%` : 'brak');
   }

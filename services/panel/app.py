@@ -211,6 +211,53 @@ def alert_loop():
         time.sleep(30)
 
 # ---------- state for the page ----------
+_full = {}
+def read_jsonl_events(path, events):
+    """Every line of a JSONL file whose event is in `events` (whole file, cached by mtime); totals need all history."""
+    try: m = os.stat(path).st_mtime
+    except OSError: return []
+    key = (path, tuple(sorted(events)))
+    if key in _full and _full[key][0] == m: return _full[key][1]
+    out = []
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            if '"event"' not in line: continue
+            try: e = json.loads(line)
+            except ValueError: continue
+            if e.get('event') in events: out.append(e)
+    _full[key] = (m, out)
+    return out
+
+def bot_pnl(balances):
+    """Delta bot since the start: WCSPR now minus the first stake, minus all gas paid. In a position the WCSPR sits in
+    CD tokens, so only the estimate (sum of bot valuations at exit) is available."""
+    ev = read_jsonl_events(BOT_LOG, {'enter-done', 'exit-done', 'wrap-done', 'approve-done', 'refuel-done', 'unwrap-done',
+                                     'enter-failed', 'exit-failed', 'wrap-failed', 'approve-failed', 'refuel-failed', 'unwrap-failed'})
+    gas = sum(e.get('gas') or 0 for e in ev)
+    enters = [e for e in ev if e['event'] == 'enter-done' and not e.get('error')]
+    est, open_t, n = 0.0, None, 0
+    for e in ev:
+        if e['event'] == 'enter-done' and not e.get('error'): open_t = e
+        elif e['event'] == 'exit-done' and open_t and not e.get('error'):
+            est += (e.get('value') or 0) - open_t['stake']; open_t = None; n += 1
+    base = enters[0]['stake'] if enters else None
+    flat = balances and not balances.get('long') and not balances.get('short')
+    actual = balances['wcspr'] - base if flat and base else None
+    return {'trades': n, 'gas': gas, 'estimate': est, 'actual': actual, 'base': base,
+            'net': (actual if actual is not None else est) - gas}
+
+def scspr_pnl():
+    ev = read_jsonl_events(SCSPR_LOG, {'trade-done', 'trade-failed', 'approve-done', 'approve-failed', 'stake-done', 'stake-failed',
+                                       'test-sell-done', 'test-sell-failed', 'test-buy-done', 'test-buy-failed'})
+    tr = [e for e in ev if e['event'] in ('trade-done', 'trade-failed')]
+    def realized(e):
+        if 'realized' in e: return e['realized']
+        return (e.get('profit') or 0) if e['event'] == 'trade-done' else -(e.get('gas') or 0)
+    trading = sum(realized(e) for e in tr)
+    setup = sum(e.get('gas') or 0 for e in ev if e not in tr)
+    return {'trades': sum(1 for e in tr if e['event'] == 'trade-done'), 'failed': sum(1 for e in tr if e['event'] == 'trade-failed'),
+            'trading': trading, 'setup': setup, 'net': trading - setup}
+
 def bot_view():
     ev = tail_jsonl(BOT_LOG, 3000)
     last = {}
@@ -248,7 +295,7 @@ def scspr_view():
     gaps = [e for e in ev if e.get('event') == 'gap' and ts(e['t']) > day]
     return {'start': last.get('start'), 'tick': last.get('tick'), 'error': last.get('error'), 'trades': trades,
             'gaps24': len(gaps), 'max_gap24': max((abs(g.get('premiumPct', 0)) for g in gaps), default=None),
-            'limit': last.get('limit-reached'), 'paused': last.get('paused') if (last.get('paused') or {}).get('t', '') > (last.get('resumed') or {}).get('t', '') else None}
+            'limit': last.get('limit-reached'), 'pnl': scspr_pnl(), 'paused': last.get('paused') if (last.get('paused') or {}).get('t', '') > (last.get('resumed') or {}).get('t', '') else None}
 
 def commands_view():
     queued = []
@@ -263,7 +310,8 @@ def state():
     bs = host.get('bot_status') or {}
     m = re.search(r'Balances\s+([\d,.]+) CSPR \| ([\d,.]+) WCSPR \| ([\d,.]+) CD_LONG \| ([\d,.]+) CD_SHORT', bs.get('text', ''))
     if m: bs['balances'] = dict(zip(('cspr', 'wcspr', 'long', 'short'), (float(x.replace(',', '')) for x in m.groups())))
-    return {'now': int(time.time()), 'bot': bot_view(), 'scspr': scspr_view(), 'watch': watch_view(), 'host': host, 'commands': commands_view(),
+    bv = bot_view(); bv['pnl'] = bot_pnl(bs.get('balances'))
+    return {'now': int(time.time()), 'bot': bv, 'scspr': scspr_view(), 'watch': watch_view(), 'host': host, 'commands': commands_view(),
             'pushes': read_json(f'{STATE}/pushes.json', [])[-10:], 'devices': len(subs()),
             'device_list': [{'id': sub_id(s['endpoint']), 'label': s.get('label', 'urządzenie'), 'added': s.get('added')} for s in subs()]}
 
