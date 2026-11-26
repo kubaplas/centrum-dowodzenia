@@ -63,6 +63,35 @@ function bot(b, host) {
   $('bot-body').innerHTML = h;
 }
 
+function scspr(x) {
+  const t = x.tick, st = x.start;
+  if (!st) { pill('scspr-pill', '', 'nie uruchomiony'); $('scspr-body').innerHTML = '<p class="mute">Brak logu data/logs/scspr.jsonl.</p>'; return; }
+  const dry = st.mode !== 'LIVE';
+  const stale = !t || Date.now() - Date.parse(t.t) > 25 * 60e3;
+  pill('scspr-pill', stale ? 'bad' : x.paused || x.limit ? 'warn' : 'ok', stale ? 'brak ticków' : x.paused ? 'wstrzymany' : dry ? 'symulacja' : 'na żywo');
+  let h = '';
+  if (t) {
+    const prem = t.premiumPct;
+    h += `<div class="big">${pct(prem)} <small>pula wobec kursu</small></div>` +
+      `<div class="lead">cena ${num(t.price, 4)} · kurs ${num(t.rate, 4)} · ${ago(t.t)}</div>` +
+      kv('Zapas', `${num(t.scspr)} sCSPR`, `${num(t.native)} CSPR luzem (rezerwa ${num(st.nativeReserve, 0)})`) +
+      kv('Dziś', `${t.txs} transakcji`, `nieudane ${t.failed} · gaz ${num(t.gas)} CSPR`) +
+      kv('Rozjazdy > 1% (24 h)', `${x.gaps24}`, x.max_gap24 != null ? `największy ${num(x.max_gap24)}%` : 'brak');
+  }
+  h += kv('Ustawienia', dry ? 'symulacja' : 'na żywo', `zysk min. ${st.minProfit} · transakcja maks. ${st.maxTrade} CSPR`);
+  if (x.limit) h += `<div class="banner">Limit dzienny: ${esc(x.limit.limit)}</div>`;
+  if (x.trades.length) {
+    h += `<div class="sub">${dry ? 'Transakcje (symulacja i na żywo)' : 'Transakcje'}</div><table><tr><th>Czas</th><th>Strona</th><th>Ilość</th><th>Zysk</th></tr>`;
+    for (const e of x.trades.slice().reverse()) {
+      const ok = e.event !== 'trade-failed';
+      h += `<tr><td>${esc(new Date(e.t).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}${e.event === 'paper-trade' ? ' <span class="mute">sym.</span>' : ''}</td><td>${esc(e.side)}</td><td>${num(e.scspr ?? e.cspr, 0)}</td><td class="${ok ? 'pos' : 'neg'}">${ok ? signed(e.profit) : 'błąd'}</td></tr>`;
+    }
+    h += `</table>`;
+  } else h += `<p class="note">Jeszcze żadnej okazji powyżej progu.</p>`;
+  if (x.error && Date.now() - Date.parse(x.error.t) < 3600e3) h += `<p class="note">Ostatni błąd ${ago(x.error.t)}: ${esc(x.error.message)}</p>`;
+  $('scspr-body').innerHTML = h;
+}
+
 let cmdMsg = '';
 function cmds(c) {
   const paused = c.control ? c.control.paused !== false : false;
@@ -201,7 +230,7 @@ function notify(s) {
 async function load() {
   try {
     const s = await (await fetch('/api/state', { cache: 'no-store' })).json();
-    bot(s.bot, s.host); cmds(s.commands); watch(s.watch); flop(s.watch); host(s.host, s.now); claude(s.host.claude); notify(s);
+    bot(s.bot, s.host); cmds(s.commands); scspr(s.scspr); watch(s.watch); flop(s.watch); host(s.host, s.now); claude(s.host.claude); notify(s);
     $('upd').textContent = `odświeżono ${new Date().toLocaleTimeString('pl-PL')}`;
   } catch (e) { $('upd').textContent = `błąd: ${e.message}`; }
 }

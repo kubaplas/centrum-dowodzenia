@@ -19,6 +19,7 @@ PUBLIC_URL = os.environ.get('PANEL_PUBLIC_URL', 'https://localhost')
 PORT = int(os.environ.get('PANEL_PORT', '8080'))
 BOT_LOG = f'{DATA}/logs/bot.jsonl'
 WATCH_LOG = f'{DATA}/logs/watch.jsonl'
+SCSPR_LOG = f'{DATA}/logs/scspr.jsonl'
 HOST = f'{DATA}/host.json'
 CMD_LOG = f'{DATA}/logs/commands.jsonl'
 CONTROL = f'{DATA}/control.json'
@@ -152,6 +153,14 @@ def check_alerts(mem):
             push(f'Bot: {ev}', short(e), url='/#bot')
         elif ev.endswith('-failed') or ev in BOT_PUSH:
             push(f'Bot: {ev}', short(e), key=None if ev != 'start' else 'bot-start', url='/#bot')
+    for e in new_lines(SCSPR_LOG, 'scspr', off):
+        ev = e.get('event', '')
+        if ev in ('trade-done', 'trade-failed'):
+            push(f"sCSPR: {'transakcja' if ev == 'trade-done' else 'NIEUDANA'} {e.get('side')}", short(e, skip=('t', 'event', 'hash', 'rate')), url='/#scspr')
+        elif ev == 'paper-trade':
+            push(f"sCSPR (symulacja): {e.get('side')}", f"zysk ~{round(e.get('profit', 0))} CSPR · " + short(e, skip=('t', 'event', 'rate', 'side')), key='scspr-paper', url='/#scspr')
+        elif ev in ('error', 'limit-reached'):
+            push(f'sCSPR: {ev}', short(e), key=f'scspr-{ev}', url='/#scspr')
     for e in new_lines(CMD_LOG, 'commands', off):
         if e.get('event') == 'command':
             title = COMMANDS.get(e.get('cmd'), {}).get('title', e.get('cmd'))
@@ -230,6 +239,17 @@ def watch_view():
     return {'last': last, 'alerts': [e for e in ev if e.get('event') == 'alert'][-20:], 'series': series,
             'flop_state': read_json(f'{DATA}/flop_state.json')}
 
+def scspr_view():
+    ev = tail_jsonl(SCSPR_LOG, 2000)
+    last = {}
+    for e in ev: last[e.get('event')] = e
+    day = time.time() - 86400
+    trades = [e for e in ev if e.get('event') in ('trade-done', 'trade-failed', 'paper-trade')][-15:]
+    gaps = [e for e in ev if e.get('event') == 'gap' and ts(e['t']) > day]
+    return {'start': last.get('start'), 'tick': last.get('tick'), 'error': last.get('error'), 'trades': trades,
+            'gaps24': len(gaps), 'max_gap24': max((abs(g.get('premiumPct', 0)) for g in gaps), default=None),
+            'limit': last.get('limit-reached'), 'paused': last.get('paused') if (last.get('paused') or {}).get('t', '') > (last.get('resumed') or {}).get('t', '') else None}
+
 def commands_view():
     queued = []
     for f in sorted(os.listdir(CMD_DIR)):
@@ -243,7 +263,7 @@ def state():
     bs = host.get('bot_status') or {}
     m = re.search(r'Balances\s+([\d,.]+) CSPR \| ([\d,.]+) WCSPR \| ([\d,.]+) CD_LONG \| ([\d,.]+) CD_SHORT', bs.get('text', ''))
     if m: bs['balances'] = dict(zip(('cspr', 'wcspr', 'long', 'short'), (float(x.replace(',', '')) for x in m.groups())))
-    return {'now': int(time.time()), 'bot': bot_view(), 'watch': watch_view(), 'host': host, 'commands': commands_view(),
+    return {'now': int(time.time()), 'bot': bot_view(), 'scspr': scspr_view(), 'watch': watch_view(), 'host': host, 'commands': commands_view(),
             'pushes': read_json(f'{STATE}/pushes.json', [])[-10:], 'devices': len(subs()),
             'device_list': [{'id': sub_id(s['endpoint']), 'label': s.get('label', 'urządzenie'), 'added': s.get('added')} for s in subs()]}
 
