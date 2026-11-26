@@ -252,7 +252,9 @@ def scspr_pnl():
     tr = [e for e in ev if e['event'] in ('trade-done', 'trade-failed')]
     def realized(e):
         if 'realized' in e: return e['realized']
-        return (e.get('profit') or 0) if e['event'] == 'trade-done' else -(e.get('gas') or 0)
+        # Older lines: profit was planned with the default gas limit (sell 15, buy 20); swap in the gas actually paid.
+        if e['event'] != 'trade-done': return -(e.get('gas') or 0)
+        return (e.get('profit') or 0) + (15 if e.get('side') == 'sell' else 20) - (e.get('gas') or 0)
     trading = sum(realized(e) for e in tr)
     setup = sum(e.get('gas') or 0 for e in ev if e not in tr)
     return {'trades': sum(1 for e in tr if e['event'] == 'trade-done'), 'failed': sum(1 for e in tr if e['event'] == 'trade-failed'),
