@@ -66,6 +66,19 @@ function bot(b, host) {
   $('bot-body').innerHTML = h;
 }
 
+const START_CSPR = 466; // 2026-11-24, before anything was harvested
+function account(a) {
+  if (!a) { pill('account-pill', '', 'brak danych'); $('account-body').innerHTML = '<p class="mute">Brak odczytu sald.</p>'; return; }
+  const age = Date.now() / 1000 - a.oldest_t;
+  pill('account-pill', age > 900 ? 'warn' : 'ok', age > 900 ? `dane sprzed ${dur(age)}` : 'aktualne');
+  $('account-body').innerHTML = `<div class="big">${num(a.total, 0)} <small>CSPR razem</small></div>` +
+    `<div class="lead">start 24.11: ${num(START_CSPR, 0)} CSPR · najstarszy odczyt ${ago(a.oldest_t)}</div>` +
+    kv('CSPR luzem', `${num(a.native)}`, 'gaz obu botów i kupna sCSPR') +
+    kv('Bot Delty', `${num(a.delta)}`, a.delta_side ? `w pozycji ${esc(a.delta_side)} (wycena)` : 'WCSPR, bez pozycji') +
+    (a.scspr_tokens != null ? kv('sCSPR', `${num(a.scspr)}`, `${num(a.scspr_tokens)} sCSPR × kurs ${num(a.rate, 4)}`) : '') +
+    (a.unstaking ? kv('Wraca z unstake', `${num(a.unstaking)}`, 'po kursie z chwili unstake') : '');
+}
+
 function scspr(x) {
   const t = x.tick, st = x.start;
   if (!st) { pill('scspr-pill', '', 'nie uruchomiony'); $('scspr-body').innerHTML = '<p class="mute">Brak logu data/logs/scspr.jsonl.</p>'; return; }
@@ -133,7 +146,8 @@ function watch(w) {
   const l = w.last;
   if (!l) { pill('watch-pill', 'bad', 'brak danych'); $('watch-body').innerHTML = ''; return; }
   const stale = Date.now() / 1000 - Date.parse(l.t) / 1000 > 2.5 * 3600;
-  const recent = w.alerts.filter((a) => a.what && !a.what.startsWith('flop') && Date.now() - Date.parse(a.t) < 86400e3);
+  // FLOP has its own card; scspr_* came from a check removed on 2026-11-27 (the sCSPR bot measures it itself).
+  const recent = w.alerts.filter((a) => a.what && !a.what.startsWith('flop') && !a.what.startsWith('scspr_') && Date.now() - Date.parse(a.t) < 86400e3);
   pill('watch-pill', stale ? 'bad' : recent.length ? 'warn' : 'ok', stale ? 'nieaktualny' : recent.length ? `${recent.length} alarm(y) / 24 h` : 'spokój');
   const x = l.xdex || {}, d = l.delta || {};
   let h = `<div class="lead">Pomiar ${ago(l.t)} · co godzinę</div>`;
@@ -236,7 +250,7 @@ function notify(s) {
 async function load() {
   try {
     const s = await (await fetch('/api/state', { cache: 'no-store' })).json();
-    bot(s.bot, s.host); cmds(s.commands); scspr(s.scspr); watch(s.watch); flop(s.watch); host(s.host, s.now); claude(s.host.claude); notify(s);
+    account(s.account); bot(s.bot, s.host); cmds(s.commands); scspr(s.scspr); watch(s.watch); flop(s.watch); host(s.host, s.now); claude(s.host.claude); notify(s);
     $('upd').textContent = `odświeżono ${new Date().toLocaleTimeString('pl-PL')}`;
   } catch (e) { $('upd').textContent = `błąd: ${e.message}`; }
 }

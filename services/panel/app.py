@@ -438,13 +438,37 @@ def commands_view():
     log = [{k: e.get(k) for k in ('t', 'cmd', 'ok', 'device', 'took_s', 'output')} for e in tail_jsonl(CMD_LOG, 30) if e.get('event') == 'command']
     return {'list': {k: v for k, v in COMMANDS.items()}, 'queued': queued, 'log': log[-15:], 'control': read_json(CONTROL)}
 
+def account(bs, sv):
+    """Everything the account holds, in CSPR: native, the Delta bot's WCSPR or open position, sCSPR at the staking rate,
+    CSPR on its way back from unstake. Native comes from whichever reading is newer (bot status or the sCSPR tick)."""
+    bal, tick = bs.get('balances'), sv.get('tick') or {}
+    if not bal and not tick: return None
+    parts, t = {}, []
+    if bal:
+        t.append(bs.get('t', 0))
+        pos = re.search(r'Position\s+(long|short), worth ([\d,.]+) CSPR', bs.get('text', ''))
+        parts['delta'] = float(pos.group(2).replace(',', '')) if pos else bal['wcspr']
+        parts['delta_side'] = pos.group(1) if pos else None
+    native = bal['cspr'] if bal else None
+    if tick:
+        tt = ts(tick['t']); t.append(tt)
+        if native is None or tt > bs.get('t', 0): native = tick.get('native')
+        parts['scspr'] = (tick.get('scspr') or 0) * (tick.get('rate') or 0)
+        parts['scspr_tokens'], parts['rate'] = tick.get('scspr'), tick.get('rate')
+    parts['native'] = native
+    parts['unstaking'] = sum(p.get('expectCspr', 0) for p in (sv.get('unstakes') or {}).get('pending', []))
+    parts['total'] = sum(parts.get(k) or 0 for k in ('native', 'delta', 'scspr', 'unstaking'))
+    parts['oldest_t'] = min(t)
+    return parts
+
 def state():
     host = read_json(HOST) or {}
     bs = host.get('bot_status') or {}
     m = re.search(r'Balances\s+([\d,.]+) CSPR \| ([\d,.]+) WCSPR \| ([\d,.]+) CD_LONG \| ([\d,.]+) CD_SHORT', bs.get('text', ''))
     if m: bs['balances'] = dict(zip(('cspr', 'wcspr', 'long', 'short'), (float(x.replace(',', '')) for x in m.groups())))
     bv = bot_view(); bv['pnl'] = bot_pnl(bs.get('balances'))
-    return {'now': int(time.time()), 'bot': bv, 'scspr': scspr_view(), 'watch': watch_view(), 'host': host, 'commands': commands_view(),
+    sv = scspr_view()
+    return {'now': int(time.time()), 'bot': bv, 'scspr': sv, 'account': account(bs, sv), 'watch': watch_view(), 'host': host, 'commands': commands_view(),
             'pushes': read_json(f'{STATE}/pushes.json', [])[-10:], 'devices': len(subs()),
             'device_list': [{'id': sub_id(s['endpoint']), 'label': s.get('label', 'urządzenie'), 'added': s.get('added')} for s in subs()]}
 
