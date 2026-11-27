@@ -10,6 +10,7 @@ into /state/cmd/ and executed by hoststat.py on the host, which also writes /dat
 The panel itself still runs nothing and sends no transactions.
 """
 import calendar, hashlib, json, os, re, threading, time, traceback
+from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 DATA = os.environ.get('PANEL_DATA', '/data')
@@ -123,6 +124,110 @@ def push(title, body, key=None, url='/'):
 def short(d, skip=('t', 'event', 'what', 'hash', 'account')):
     return ', '.join(f'{k}={round(v, 2) if isinstance(v, float) else v}' for k, v in d.items() if k not in skip)[:280]
 
+# ---------- notification texts ----------
+# Titles say what happened and the result; bodies give the few numbers that matter, in Polish formatting.
+def pl(v, d=2):
+    """1234.5 -> '1 234,50'."""
+    try: return f'{float(v):,.{d}f}'.replace(',', '\u00a0').replace('.', ',')
+    except (TypeError, ValueError): return '?'
+def spl(v, d=2):
+    v = float(v or 0); return ('+' if v > 0 else '−' if v < 0 else '') + pl(abs(v), d)
+def local_time(iso):
+    """UTC ISO -> 'dd.mm hh:mm' in Polish time (CET/CEST by the EU rule, no tzdata in the image)."""
+    try: t = datetime.fromisoformat(iso.replace('Z', '+00:00'))
+    except (AttributeError, ValueError): return iso
+    y = t.year
+    last_sun = lambda m: max(datetime(y, m, d, 1, tzinfo=timezone.utc) for d in range(25, 32) if datetime(y, m, d).weekday() == 6)
+    off = 2 if last_sun(3) <= t < last_sun(10) else 1
+    return (t + timedelta(hours=off)).strftime('%d.%m %H:%M')
+
+SIDE = {'long': 'long', 'short': 'short', 'buy': 'kupno', 'sell': 'sprzedaż'}
+EXIT_WHY = {'nothing-left': 'przewaga wykorzystana', 'next-step-adverse': 'następny odczyt wyroczni byłby niekorzystny',
+            'feed-unhealthy': 'wyrocznia niezdrowa', 'feed-invalid-cannot-withdraw': 'wyrocznia bez ceny'}
+BOT_PROBLEM = {
+    'error': lambda e: ('Bot CD: błąd', f"{e.get('where', '')}: {e.get('message', '')}"),
+    'stuck': lambda e: ('Bot CD: nie może wyjść z pozycji', 'Wyrocznia Styks nie podaje ceny, Delta blokuje wypłaty. Pozycja czeka na powrót wyroczni.'),
+    'entry-blocked': lambda e: ('Bot CD: wejście zablokowane', f"Chciał wejść {e.get('side')}, ale: {e.get('reason')}."),
+    'exit-blocked': lambda e: ('Bot CD: brak gazu na wyjście', f"Na koncie {pl(e.get('native'))} CSPR. Dolej CSPR, inaczej pozycja nie wyjdzie."),
+    'refuel-blocked': lambda e: ('Bot CD: nie może dolać gazu', f"Na koncie {pl(e.get('native'))} CSPR."),
+    'decision-skipped': lambda e: ('Bot CD: pominięta decyzja', f"Pętla obudziła się {pl(e.get('lateS'), 0)} s za późno; to okno odpuszczone."),
+    'start': lambda e: ('Bot CD uruchomiony', 'Kontener bot wystartował (restart albo wdrożenie).'),
+}
+LIMITS = {'max-tx-per-day': 'osiągnięty dzienny limit transakcji', 'max-failed-per-day': 'za dużo nieudanych transakcji dziś',
+          'max-gas-per-day': 'osiągnięty dzienny limit gazu'}
+
+def bot_text(e, mem):
+    ev = e.get('event', '')
+    if ev == 'enter-done':
+        mem['bot_enter'] = e
+        tw, est = e.get('twap'), e.get('est')
+        move = f"Wyrocznia {pl(tw / 1e5, 5)} $ → prognoza {pl(est / 1e5, 5)} $ ({spl((est / tw - 1) * 100, 1)}%). " if tw and est else ''
+        return (f"Bot CD: wejście {SIDE.get(e.get('side'), e.get('side'))}",
+                f"Stawka {pl(e.get('stake'))} WCSPR, przewaga ~{pl((e.get('edge') or 0) * 100, 1)}%. {move}Gaz {pl(e.get('gas'))} CSPR.")
+    if ev == 'exit-done':
+        ent = mem.pop('bot_enter', None) or next((x for x in reversed(tail_jsonl(BOT_LOG, 3000)) if x.get('event') == 'enter-done'), None)
+        stake = (ent or {}).get('stake')
+        res = (e.get('value') or 0) - stake if stake else None
+        title = f"Bot CD: wyjście z {e.get('side')}" + (f", {spl(res)} WCSPR" if res is not None else '')
+        return (title, f"Wartość {pl(e.get('value'))} WCSPR" + (f" przy stawce {pl(stake)}" if stake else '') +
+                f". Powód: {EXIT_WHY.get(e.get('reason'), e.get('reason'))}. Gaz {pl(e.get('gas'))} CSPR (wynik to wycena bota, przed gazem).")
+    if ev.endswith('-failed'):
+        return (f"Bot CD: NIEUDANE {ev[:-7]}", f"{e.get('error') or e.get('reason') or ''} Gaz {pl(e.get('gas'))} CSPR.")
+    if ev in BOT_PROBLEM: return BOT_PROBLEM[ev](e)
+    return None
+
+def scspr_text(e, mem):
+    ev = e.get('event', '')
+    if ev in ('trade-done', 'paper-trade'):
+        sim = ' (symulacja)' if ev == 'paper-trade' else ''
+        gain = e.get('realized', e.get('profit'))
+        price, rate = e.get('price') or 0, e.get('rate') or 0
+        gap = (price / rate - 1) * 100 if rate else 0
+        if e.get('side') == 'buy':
+            what = f"Kupił {pl(e.get('expectOut'))} sCSPR za {pl(e.get('cspr'))} CSPR"
+        else:
+            what = f"Sprzedał {pl(e.get('scspr'))} sCSPR za {pl(e.get('expectOut'))} CSPR"
+        return (f"sCSPR: {SIDE.get(e.get('side'))}{sim}, zysk ~{pl(gain, 0)} CSPR",
+                f"{what}. Cena w puli {pl(price, 4)}, kurs stakingu {pl(rate, 4)} ({spl(gap)}%)." + (f" Gaz {pl(e.get('gas'))} CSPR." if e.get('gas') else ''))
+    if ev == 'trade-failed':
+        return ('sCSPR: ' + ('nieudane kupno' if e.get('side') == 'buy' else 'nieudana sprzedaż'),
+                f"Pula zmieniła się przed wykonaniem (zwykle ktoś był szybszy). Strata tylko gaz {pl(e.get('gas'))} CSPR. {e.get('error') or ''}".strip())
+    if ev == 'unstake-done':
+        return (f"sCSPR: unstake {pl(e.get('scspr'), 0)} sCSPR",
+                f"~{pl(e.get('expectCspr'))} CSPR wróci ok. {local_time((datetime.now(timezone.utc) + timedelta(hours=(e.get('claimH') or 16) + 0.1)).isoformat())} "
+                f"na kolejne kupna. Gaz {pl(e.get('gas'))} CSPR.")
+    if ev == 'claim-done':
+        return (f"sCSPR: odebrano {pl(e.get('received'))} CSPR", f"Wypłata z unstake (oczekiwano ~{pl(e.get('expectCspr'))}). Gaz {pl(e.get('gas'))} CSPR. Bot może znowu kupować.")
+    if ev in ('unstake-failed', 'claim-failed'):
+        return (f"sCSPR: {ev[:-7]} NIEUDANY", f"{e.get('error') or ''} Gaz {pl(e.get('gas'))} CSPR. Bot spróbuje ponownie za 30 min.")
+    if ev == 'limit-reached':
+        return ('sCSPR: bot wstrzymany do północy UTC', f"{LIMITS.get(e.get('limit'), e.get('limit'))}: {e.get('txs')} transakcji, {e.get('failed')} nieudanych, gaz {pl(e.get('gas'))} CSPR.")
+    if ev == 'error':
+        # Single RPC timeouts are normal; tell only when they repeat (3 within 15 min).
+        errs = [t for t in mem.get('scspr_errs', []) if time.time() - t < 900] + [time.time()]
+        mem['scspr_errs'] = errs
+        if len(errs) == 3: return ('sCSPR: powtarzające się błędy', f"3 błędy w 15 min, ostatni: {e.get('message', '')}")
+    return None
+
+def watch_text(e):
+    w = e.get('what', '')
+    if w == 'xdex':
+        return ('Okazja: Friendly Market ↔ CasperSwap', f"Pętla między giełdami daje ~{pl(e.get('net'), 0)} CSPR netto. Ręcznie: tools/casper-dex (transakcje za zgodą).")
+    if w.startswith('scspr_'):
+        # The sCSPR bot trades these itself; the watcher alert only matters when it is not live.
+        st = next((x for x in reversed(tail_jsonl(SCSPR_LOG, 2000)) if x.get('event') == 'start'), None)
+        if st and st.get('mode') == 'LIVE': return None
+        kind = 'kupno poniżej kursu → unstake' if w.endswith('buy_unstake') else 'stake → sprzedaż powyżej kursu'
+        return ('Okazja: sCSPR', f"{kind}: ~{pl(e.get('net'), 0)} CSPR przy {pl(e.get('size'), 0)} CSPR (różnica {pl(e.get('discount_pct'))}%).")
+    if w.startswith('delta_'):
+        side = w.split('_')[1].upper()
+        return (f'Okazja: pula CD_{side} na cspr.trade', f"Odbiega od wyceny Delty o {pl(e.get('dev_pct'))}%: ~{pl(e.get('net'), 0)} CSPR netto przy {pl(e.get('size'), 0)}.")
+    if w == 'flop_status':
+        return ('FLOP: zmiana statusu testnetu', f"Było: {e.get('was') or '?'}. Jest: {e.get('status')}.")
+    if w == 'flop_release':
+        return ('FLOP: nowe wydanie', 'Tagi: ' + ', '.join(e.get('tags') or []))
+    return (f'Obserwator: {w}', short(e))
+
 # ---------- alert loop ----------
 def new_lines(path, name, offsets):
     """Lines appended since the last call. The first call starts at the end (no backlog spam)."""
@@ -144,23 +249,19 @@ def check_alerts(mem):
     off = read_json(f'{STATE}/offsets.json', {})
     for e in new_lines(WATCH_LOG, 'watch', off):
         if e.get('event') == 'alert':
-            push(f"Obserwator: {e.get('what')}", short(e), url='/#watch')
+            m = watch_text(e)
+            if m: push(*m, url='/#watch')
         elif e.get('event') == 'error':
-            push('Obserwator: błąd', e.get('trace', '')[-200:], key='watch-error', url='/#watch')
+            push('Obserwator: błąd', (e.get('trace', '').strip().splitlines() or [''])[-1][-200:], key='watch-error', url='/#watch')
     for e in new_lines(BOT_LOG, 'bot', off):
         ev = e.get('event', '')
-        if ev.endswith('-done') and ev in ('enter-done', 'exit-done'):
-            push(f'Bot: {ev}', short(e), url='/#bot')
-        elif ev.endswith('-failed') or ev in BOT_PUSH:
-            push(f'Bot: {ev}', short(e), key=None if ev != 'start' else 'bot-start', url='/#bot')
+        if ev in ('enter-done', 'exit-done') or ev.endswith('-failed') or ev in BOT_PUSH:
+            m = bot_text(e, mem)
+            if m: push(*m, key='bot-start' if ev == 'start' else None, url='/#bot')
     for e in new_lines(SCSPR_LOG, 'scspr', off):
         ev = e.get('event', '')
-        if ev in ('trade-done', 'trade-failed'):
-            push(f"sCSPR: {'transakcja' if ev == 'trade-done' else 'NIEUDANA'} {e.get('side')}", short(e, skip=('t', 'event', 'hash', 'rate')), url='/#scspr')
-        elif ev == 'paper-trade':
-            push(f"sCSPR (symulacja): {e.get('side')}", f"zysk ~{round(e.get('profit', 0))} CSPR · " + short(e, skip=('t', 'event', 'rate', 'side')), key='scspr-paper', url='/#scspr')
-        elif ev in ('error', 'limit-reached'):
-            push(f'sCSPR: {ev}', short(e), key=f'scspr-{ev}', url='/#scspr')
+        m = scspr_text(e, mem)
+        if m: push(*m, key={'paper-trade': 'scspr-paper', 'limit-reached': 'scspr-limit', 'error': 'scspr-error'}.get(ev), url='/#scspr')
     for e in new_lines(CMD_LOG, 'commands', off):
         if e.get('event') == 'command':
             title = COMMANDS.get(e.get('cmd'), {}).get('title', e.get('cmd'))
@@ -197,10 +298,11 @@ def check_alerts(mem):
     seen = mem.setdefault('seen', {})
     for k, msg in problems.items():
         seen[k] = seen.get(k, 0) + 1
-        if seen[k] == 2: push('Problem: ' + k, msg, key='p-' + k, url='/#host')
+        mem.setdefault('msgs', {})[k] = msg
+        if seen[k] == 2: push('Problem na serwerze', msg, key='p-' + k, url='/#host')
     for k in list(seen):
         if k not in problems:
-            if seen[k] >= 2: push('OK: ' + k, 'Wróciło do normy.', url='/#host')
+            if seen[k] >= 2: push('Naprawione', f"{mem.get('msgs', {}).get(k, k)} — już działa.", url='/#host')
             del seen[k]
 
 def alert_loop():

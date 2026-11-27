@@ -264,7 +264,13 @@ async function subscribe() {
 
 $('sub').onclick = subscribe;
 $('test').onclick = async () => { const r = await post('/api/test-push'); $('notify-hint').textContent = `Wysłano do ${r.sent} urządz.`; load(); };
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  // A notification was clicked: reload with fresh data, scrolled to its card.
+  navigator.serviceWorker.addEventListener('message', (m) => {
+    if (m.data && m.data.type === 'open') { history.replaceState(null, '', m.data.url); location.reload(); }
+  });
+}
 currentId().then((id) => { myId = id; load(); });
 setInterval(load, 30000);
 if (/iPhone|iPad/.test(navigator.userAgent) && !standalone())
