@@ -79,7 +79,9 @@ function scspr(x) {
       `<div class="lead">cena ${num(t.price, 4)} · kurs ${num(t.rate, 4)} · ${ago(t.t)}</div>` +
       kv('Zapas', `${num(t.scspr)} sCSPR`, `${num(t.native)} CSPR luzem (rezerwa ${num(st.nativeReserve, 0)})`) +
       (x.pnl ? kv('Wynik od startu', `<b class="${x.pnl.net >= 0 ? 'pos' : 'neg'}">${signed(x.pnl.net)} CSPR</b>`,
-        `transakcje ${signed(x.pnl.trading)} (${x.pnl.trades} udanych, ${x.pnl.failed} nieudanych) · uruchomienie −${num(x.pnl.setup)}`) : '') +
+        `transakcje ${signed(x.pnl.trading)} (${x.pnl.trades} udanych, ${x.pnl.failed} nieudanych${x.pnl.rotation ? `, w tym gaz unstake/claim −${num(x.pnl.rotation)}` : ''}) · uruchomienie −${num(x.pnl.setup)}`) : '') +
+      (x.unstakes && x.unstakes.pending.length ? kv('Wraca z unstake', `${num(x.unstakes.pending.reduce((a, p) => a + p.expectCspr, 0))} CSPR`,
+        x.unstakes.pending.map((p) => `${num(p.scspr, 0)} sCSPR · do odbioru ${esc(new Date(p.claimAt).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}`).join('<br>')) : '') +
       kv('Dziś', `${t.txs} transakcji`, `nieudane ${t.failed} · gaz ${num(t.gas)} CSPR`) +
       kv('Rozjazdy > 1% (24 h)', `${x.gaps24}`, x.max_gap24 != null ? `największy ${num(x.max_gap24)}%` : 'brak');
   }

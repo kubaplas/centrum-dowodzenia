@@ -248,7 +248,8 @@ def bot_pnl(balances):
 
 def scspr_pnl():
     ev = read_jsonl_events(SCSPR_LOG, {'trade-done', 'trade-failed', 'approve-done', 'approve-failed', 'stake-done', 'stake-failed',
-                                       'test-sell-done', 'test-sell-failed', 'test-buy-done', 'test-buy-failed'})
+                                       'test-sell-done', 'test-sell-failed', 'test-buy-done', 'test-buy-failed',
+                                       'unstake-done', 'unstake-failed', 'claim-done', 'claim-failed'})
     tr = [e for e in ev if e['event'] in ('trade-done', 'trade-failed')]
     def realized(e):
         if 'realized' in e: return e['realized']
@@ -256,8 +257,11 @@ def scspr_pnl():
         if e['event'] != 'trade-done': return -(e.get('gas') or 0)
         return (e.get('profit') or 0) + (15 if e.get('side') == 'sell' else 20) - (e.get('gas') or 0)
     trading = sum(realized(e) for e in tr)
-    setup = sum(e.get('gas') or 0 for e in ev if e not in tr)
-    return {'trades': sum(1 for e in tr if e['event'] == 'trade-done'), 'failed': sum(1 for e in tr if e['event'] == 'trade-failed'),
+    rot = {'unstake-done', 'unstake-failed', 'claim-done', 'claim-failed'}
+    rotation = sum(e.get('gas') or 0 for e in ev if e['event'] in rot)
+    setup = sum(e.get('gas') or 0 for e in ev if e not in tr and e['event'] not in rot)
+    trading -= rotation
+    return {'rotation': rotation,'trades': sum(1 for e in tr if e['event'] == 'trade-done'), 'failed': sum(1 for e in tr if e['event'] == 'trade-failed'),
             'trading': trading, 'setup': setup, 'net': trading - setup}
 
 def bot_view():
@@ -297,7 +301,7 @@ def scspr_view():
     gaps = [e for e in ev if e.get('event') == 'gap' and ts(e['t']) > day]
     return {'start': last.get('start'), 'tick': last.get('tick'), 'error': last.get('error'), 'trades': trades,
             'gaps24': len(gaps), 'max_gap24': max((abs(g.get('premiumPct', 0)) for g in gaps), default=None),
-            'limit': last.get('limit-reached'), 'pnl': scspr_pnl(), 'paused': last.get('paused') if (last.get('paused') or {}).get('t', '') > (last.get('resumed') or {}).get('t', '') else None}
+            'limit': last.get('limit-reached'), 'pnl': scspr_pnl(), 'unstakes': read_json(f'{DATA}/scspr-unstakes.json'), 'paused': last.get('paused') if (last.get('paused') or {}).get('t', '') > (last.get('resumed') or {}).get('t', '') else None}
 
 def commands_view():
     queued = []
