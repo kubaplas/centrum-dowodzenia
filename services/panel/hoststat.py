@@ -4,7 +4,8 @@ container reads read-only. The panel never gets the pm2 or Docker socket.
 
   pm2 start services/panel/hoststat.py --name panel-hoststat --interpreter python3 && pm2 save
 
-Environment variables (pm2 environment, the server's own copy): none required. Optional: PANEL_SITES (comma-separated URLs).
+Environment variables (pm2 environment, the server's own copy): none required. Optional: PANEL_SITES (comma-separated URLs);
+without it the sites are the vhosts in ~/www/nginx-config named <name>.kubaplas.pl (backups like *.bak-* are skipped).
 Writes no secrets: pm2 environments are dropped, and only name/status/numbers are kept.
 
 It is also the only place where panel commands run. The panel (no sockets, read-only data) drops confirmed requests
@@ -16,7 +17,15 @@ import json, os, shutil, subprocess, time, urllib.request, urllib.error
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(os.path.dirname(HERE))   # repo root (services/panel -> ../..)
 OUT = os.path.join(PROJECT, 'data', 'host.json')
-SITES = [s for s in os.environ.get('PANEL_SITES', 'https://findol.kubaplas.pl/,https://swiper.kubaplas.pl/,https://titler.kubaplas.pl/').split(',') if s]
+NGINX_DIR = os.path.expanduser('~/www/nginx-config')
+
+def sites():
+    """URLs to check: PANEL_SITES if set, else one per nginx vhost file (read every round, so new sites appear by themselves)."""
+    env = os.environ.get('PANEL_SITES')
+    if env: return [s for s in env.split(',') if s]
+    try: names = sorted(n for n in os.listdir(NGINX_DIR) if n.endswith('.kubaplas.pl'))
+    except OSError: names = []
+    return [f'https://{n}/' for n in names]
 PM2 = os.environ.get('PM2_BIN') or shutil.which('pm2') or os.path.expanduser('~/.nvm/versions/node/v25.2.1/bin/pm2')
 CLAUDE = os.path.expanduser('~/.local/bin/claude')
 BOT_STATUS_EVERY = 300
@@ -167,7 +176,7 @@ def main():
             if now - last_bot >= BOT_STATUS_EVERY:
                 cache['bot_status'] = bot_status(); last_bot = now
             if now - last_claude >= CLAUDE_EVERY: cache['claude'] = claude_status(); last_claude = now
-            rec = {'t': int(now), 'pm2': pm2_list(), 'docker': docker_list(), 'sites': [site(u) for u in SITES], 'system': system(), **cache}
+            rec = {'t': int(now), 'pm2': pm2_list(), 'docker': docker_list(), 'sites': [site(u) for u in sites()], 'system': system(), **cache}
             write_atomic(OUT, rec)
             last_collect = now
             if '--once' in os.sys.argv: return print(json.dumps(rec, indent=1)[:4000])
