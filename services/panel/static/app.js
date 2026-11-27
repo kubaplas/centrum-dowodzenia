@@ -83,7 +83,7 @@ function scspr(x) {
       (x.unstakes && x.unstakes.pending.length ? kv('Wraca z unstake', `${num(x.unstakes.pending.reduce((a, p) => a + p.expectCspr, 0))} CSPR`,
         x.unstakes.pending.map((p) => `${num(p.scspr, 0)} sCSPR · do odbioru ${esc(new Date(p.claimAt).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}`).join('<br>')) : '') +
       kv('Dziś', `${t.txs} transakcji`, `nieudane ${t.failed} · gaz ${num(t.gas)} CSPR`) +
-      kv('Rozjazdy > 1% (24 h)', `${x.gaps24}`, x.max_gap24 != null ? `największy ${num(x.max_gap24)}%` : 'brak');
+      kv('Rozjazd > 1% (24 h)', x.ticks24 ? `${num((x.gap_ticks24 / x.ticks24) * 100, 0)}% czasu` : '–', x.max_gap24 != null ? `największy ${num(x.max_gap24)}%` : 'brak');
   }
   h += kv('Ustawienia', dry ? 'symulacja' : 'na żywo', `zysk min. ${st.minProfit} · transakcja maks. ${st.maxTrade} CSPR`);
   if (x.limit) h += `<div class="banner">Limit dzienny: ${esc(x.limit.limit)}</div>`;

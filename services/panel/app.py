@@ -40,6 +40,7 @@ BOT_PUSH = {'error', 'stuck', 'entry-blocked', 'exit-blocked', 'refuel-blocked',
 COOLDOWN_S = 3600          # same alert key at most once an hour
 BOT_STALE_S = 45 * 60      # no tick for this long -> bot looks dead
 HOST_STALE_S = 5 * 60
+SCSPR_STALE_S = 25 * 60    # the sCSPR bot logs a tick every 10 min
 
 os.makedirs(STATE, exist_ok=True)
 os.makedirs(CMD_DIR, exist_ok=True)
@@ -165,7 +166,7 @@ def bot_text(e, mem):
         return (f"Bot CD: wejście {SIDE.get(e.get('side'), e.get('side'))}",
                 f"Stawka {pl(e.get('stake'))} WCSPR, przewaga ~{pl((e.get('edge') or 0) * 100, 1)}%. {move}Gaz {pl(e.get('gas'))} CSPR.")
     if ev == 'exit-done':
-        ent = mem.pop('bot_enter', None) or next((x for x in reversed(tail_jsonl(BOT_LOG, 3000)) if x.get('event') == 'enter-done'), None)
+        ent = mem.pop('bot_enter', None) or next((x for x in reversed(read_jsonl_events(BOT_LOG, BOT_TX)) if x.get('event') == 'enter-done'), None)
         stake = (ent or {}).get('stake')
         res = (e.get('value') or 0) - stake if stake else None
         title = f"Bot CD: wyjście z {e.get('side')}" + (f", {spl(res)} WCSPR" if res is not None else '')
@@ -215,7 +216,7 @@ def watch_text(e):
         return ('Okazja: Friendly Market ↔ CasperSwap', f"Pętla między giełdami daje ~{pl(e.get('net'), 0)} CSPR netto. Ręcznie: tools/casper-dex (transakcje za zgodą).")
     if w.startswith('scspr_'):
         # The sCSPR bot trades these itself; the watcher alert only matters when it is not live.
-        st = next((x for x in reversed(tail_jsonl(SCSPR_LOG, 2000)) if x.get('event') == 'start'), None)
+        st = last_of(SCSPR_LOG, SCSPR_RARE).get('start')
         if st and st.get('mode') == 'LIVE': return None
         kind = 'kupno poniżej kursu → unstake' if w.endswith('buy_unstake') else 'stake → sprzedaż powyżej kursu'
         return ('Okazja: sCSPR', f"{kind}: ~{pl(e.get('net'), 0)} CSPR przy {pl(e.get('size'), 0)} CSPR (różnica {pl(e.get('discount_pct'))}%).")
@@ -294,6 +295,10 @@ def check_alerts(mem):
     ticks = [e for e in tail_jsonl(BOT_LOG, 200) if e.get('event') == 'tick']
     if ticks and now - ts(ticks[-1]['t']) > BOT_STALE_S:
         problems['bot-stale'] = f"Bot nie zapisał ticku od {ticks[-1]['t'][:16]}."
+    if last_of(SCSPR_LOG, SCSPR_RARE).get('start'):
+        sticks = [e for e in tail_jsonl(SCSPR_LOG, 300) if e.get('event') == 'tick']
+        if not sticks or now - ts(sticks[-1]['t']) > SCSPR_STALE_S:
+            problems['scspr-stale'] = 'Bot sCSPR nie zapisał ticku od ' + (sticks[-1]['t'][:16] if sticks else 'dawna') + '.'
     # Two consecutive checks before alerting, and a recovery notice when it clears.
     seen = mem.setdefault('seen', {})
     for k, msg in problems.items():
@@ -314,27 +319,49 @@ def alert_loop():
 
 # ---------- state for the page ----------
 _full = {}
+_full_lock = threading.Lock()
 def read_jsonl_events(path, events):
-    """Every line of a JSONL file whose event is in `events` (whole file, cached by mtime); totals need all history."""
-    try: m = os.stat(path).st_mtime
+    """Every line of a JSONL file whose event is in `events`, over the whole history (totals and rare events like `start`
+    must not fall out of a tail window). Cached per (path, events); only bytes appended since the last call are parsed,
+    and a file that shrank (rotated or replaced) is read again from the start."""
+    try: size = os.path.getsize(path)
     except OSError: return []
     key = (path, tuple(sorted(events)))
-    if key in _full and _full[key][0] == m: return _full[key][1]
-    out = []
-    with open(path, encoding='utf-8', errors='replace') as f:
-        for line in f:
-            if '"event"' not in line: continue
-            try: e = json.loads(line)
-            except ValueError: continue
-            if e.get('event') in events: out.append(e)
-    _full[key] = (m, out)
-    return out
+    with _full_lock:
+        pos, out = _full.get(key, (0, []))
+        if size < pos: pos, out = 0, []
+        if size > pos:
+            with open(path, 'rb') as f:
+                f.seek(pos); chunk = f.read(size - pos)
+            end = chunk.rfind(b'\n') + 1          # a half-written last line waits for the next call
+            out = list(out)
+            for line in chunk[:end].decode('utf-8', 'replace').splitlines():
+                if '"event"' not in line: continue
+                try: e = json.loads(line)
+                except ValueError: continue
+                if e.get('event') in events: out.append(e)
+            pos += end
+        _full[key] = (pos, out)
+        return out
+
+def last_of(path, events):
+    """Last line of each listed event over the whole file: {event: line}."""
+    last = {}
+    for e in read_jsonl_events(path, events): last[e['event']] = e
+    return last
+
+SCSPR_RARE = {'start', 'paused', 'resumed', 'limit-reached'}
+
+BOT_TX = {'enter-done', 'exit-done', 'wrap-done', 'approve-done', 'refuel-done', 'unwrap-done',
+          'enter-failed', 'exit-failed', 'wrap-failed', 'approve-failed', 'refuel-failed', 'unwrap-failed'}
+SCSPR_TX = {'trade-done', 'trade-failed', 'approve-done', 'approve-failed', 'stake-done', 'stake-failed',
+            'test-sell-done', 'test-sell-failed', 'test-buy-done', 'test-buy-failed',
+            'unstake-done', 'unstake-failed', 'claim-done', 'claim-failed', 'paper-trade'}
 
 def bot_pnl(balances):
     """Delta bot since the start: WCSPR now minus the first stake, minus all gas paid. In a position the WCSPR sits in
     CD tokens, so only the estimate (sum of bot valuations at exit) is available."""
-    ev = read_jsonl_events(BOT_LOG, {'enter-done', 'exit-done', 'wrap-done', 'approve-done', 'refuel-done', 'unwrap-done',
-                                     'enter-failed', 'exit-failed', 'wrap-failed', 'approve-failed', 'refuel-failed', 'unwrap-failed'})
+    ev = read_jsonl_events(BOT_LOG, BOT_TX)
     gas = sum(e.get('gas') or 0 for e in ev)
     enters = [e for e in ev if e['event'] == 'enter-done' and not e.get('error')]
     est, open_t, n = 0.0, None, 0
@@ -349,9 +376,7 @@ def bot_pnl(balances):
             'net': (actual if actual is not None else est) - gas}
 
 def scspr_pnl():
-    ev = read_jsonl_events(SCSPR_LOG, {'trade-done', 'trade-failed', 'approve-done', 'approve-failed', 'stake-done', 'stake-failed',
-                                       'test-sell-done', 'test-sell-failed', 'test-buy-done', 'test-buy-failed',
-                                       'unstake-done', 'unstake-failed', 'claim-done', 'claim-failed'})
+    ev = [e for e in read_jsonl_events(SCSPR_LOG, SCSPR_TX) if e['event'] != 'paper-trade']
     tr = [e for e in ev if e['event'] in ('trade-done', 'trade-failed')]
     def realized(e):
         if 'realized' in e: return e['realized']
@@ -372,14 +397,14 @@ def bot_view():
     for e in ev: last[e.get('event')] = e
     hbs = [e for e in ev if e.get('event') == 'heartbeat' and 'miss' in e]
     trades, open_t = [], None
-    for e in ev:
+    for e in read_jsonl_events(BOT_LOG, BOT_TX):
         if e.get('event') == 'enter-done' and not e.get('error'): open_t = {'side': e['side'], 'in_t': e['t'], 'stake': e['stake'], 'gas': e.get('gas', 0)}
         elif e.get('event') == 'exit-done' and open_t and not e.get('error'):
             open_t.update(out_t=e['t'], value=e.get('value'), gas=open_t['gas'] + e.get('gas', 0), reason=e.get('reason'))
             trades.append(open_t); open_t = None
     problems = [e for e in ev if e.get('event', '').endswith('-failed') or e.get('event') in BOT_PUSH - {'start'}][-10:]
     return {'last_tick': last.get('tick'), 'last_decision': last.get('no-entry') or last.get('enter-done'),
-            'last_heartbeat': last.get('heartbeat'), 'start': last.get('start'),
+            'last_heartbeat': last.get('heartbeat'), 'start': last_of(BOT_LOG, {'start'}).get('start'),
             'hb_exact': sum(1 for e in hbs if e['miss'] == 0), 'hb_total': len(hbs),
             'hb_recent': [e['miss'] for e in hbs[-48:]],
             'trades': trades[-20:], 'open': open_t, 'problems': problems, 'state': read_json(f'{DATA}/state.json')}
@@ -398,12 +423,20 @@ def scspr_view():
     ev = tail_jsonl(SCSPR_LOG, 2000)
     last = {}
     for e in ev: last[e.get('event')] = e
+    rare = last_of(SCSPR_LOG, SCSPR_RARE)
     day = time.time() - 86400
-    trades = [e for e in ev if e.get('event') in ('trade-done', 'trade-failed', 'paper-trade')][-15:]
-    gaps = [e for e in ev if e.get('event') == 'gap' and ts(e['t']) > day]
-    return {'start': last.get('start'), 'tick': last.get('tick'), 'error': last.get('error'), 'trades': trades,
-            'gaps24': len(gaps), 'max_gap24': max((abs(g.get('premiumPct', 0)) for g in gaps), default=None),
-            'limit': last.get('limit-reached'), 'pnl': scspr_pnl(), 'unstakes': read_json(f'{DATA}/scspr-unstakes.json'), 'paused': last.get('paused') if (last.get('paused') or {}).get('t', '') > (last.get('resumed') or {}).get('t', '') else None}
+    trades = [e for e in read_jsonl_events(SCSPR_LOG, SCSPR_TX) if e['event'] in ('trade-done', 'trade-failed', 'paper-trade')][-15:]
+    # Gaps over 24 h from the 10-minute ticks: share of ticks beyond 1% and the largest |premium| seen between ticks.
+    ticks = [e for e in ev if e.get('event') == 'tick' and ts(e['t']) > day and e.get('premiumPct') is not None]
+    wide = [abs(x) for e in ticks for x in (e.get('premMinPct'), e.get('premMaxPct'), e.get('premiumPct')) if x is not None]
+    limit = rare.get('limit-reached')
+    if limit and limit['t'][:10] != time.strftime('%Y-%m-%d', time.gmtime()): limit = None   # counters reset at 00:00 UTC
+    paused, resumed = rare.get('paused'), rare.get('resumed')
+    return {'start': rare.get('start'), 'tick': last.get('tick'), 'error': last.get('error'), 'trades': trades,
+            'gap_ticks24': sum(1 for e in ticks if abs(e['premiumPct']) > 1), 'ticks24': len(ticks),
+            'max_gap24': max(wide, default=None),
+            'limit': limit, 'pnl': scspr_pnl(), 'unstakes': read_json(f'{DATA}/scspr-unstakes.json'),
+            'paused': paused if paused and paused['t'] > (resumed or {}).get('t', '') else None}
 
 def commands_view():
     queued = []
