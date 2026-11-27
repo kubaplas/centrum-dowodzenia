@@ -135,10 +135,9 @@ function watch(w) {
   const stale = Date.now() / 1000 - Date.parse(l.t) / 1000 > 2.5 * 3600;
   const recent = w.alerts.filter((a) => a.what && !a.what.startsWith('flop') && Date.now() - Date.parse(a.t) < 86400e3);
   pill('watch-pill', stale ? 'bad' : recent.length ? 'warn' : 'ok', stale ? 'nieaktualny' : recent.length ? `${recent.length} alarm(y) / 24 h` : 'spokój');
-  const x = l.xdex || {}, s = l.scspr || {}, d = l.delta || {};
+  const x = l.xdex || {}, d = l.delta || {};
   let h = `<div class="lead">Pomiar ${ago(l.t)} · co godzinę</div>`;
   h += x.error ? kv('xdex', esc(x.error)) : kv('xdex', `${signed(x.net)} CSPR`, 'Friendly Market ↔ CasperSwap · próg 150');
-  h += s.error ? kv('sCSPR', esc(s.error)) : kv('sCSPR', `${pct(-s.discount_pct)} wobec kursu`, `stake→sprzedaż ${signed(s.stake_sell_net)}<br>kupno→unstake ${signed(s.buy_unstake_net)}`);
   h += d.error ? kv('Delta', esc(d.error)) : d.long ? kv('Delta', `${pct(d.long.dev_pct)} / ${pct(d.short.dev_pct)}`, 'pule CD_LONG / CD_SHORT wobec Delty') : '';
   if (w.alerts.length) h += `<details><summary>Alarmy (${w.alerts.length})</summary><div class="list">${w.alerts.slice().reverse().map((a) => `<div><b>${esc(a.what)}</b> <span class="mute">${esc(a.t.slice(5, 16).replace('T', ' '))}</span><br>${esc(a.net != null ? num(a.net) + ' CSPR' : a.status || (a.tags || []).join(', '))}</div>`).join('')}</div></details>`;
   $('watch-body').innerHTML = h;

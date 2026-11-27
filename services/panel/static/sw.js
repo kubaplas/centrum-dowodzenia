@@ -11,13 +11,15 @@ self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   const url = new URL((e.notification.data && e.notification.data.url) || '/', self.location.origin).href;
   e.waitUntil((async () => {
-    const cs = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const c = cs.find((x) => x.url.startsWith(self.location.origin));
-    if (c) {
-      try { await c.focus(); } catch { /* some browsers refuse; the reload below still happens */ }
-      c.postMessage({ type: 'open', url });
-      return;
+    const cs = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true }))
+      .filter((x) => x.url.startsWith(self.location.origin));
+    cs.sort((a, b) => (b.visibilityState === 'visible') - (a.visibilityState === 'visible'));
+    for (const c of cs) {
+      try {
+        const f = await c.focus();
+        if (f) { f.postMessage({ type: 'open', url }); return; }
+      } catch { /* Firefox on Android often refuses focus(); try the next window, then open a new one */ }
     }
-    await self.clients.openWindow(url);
+    try { await self.clients.openWindow(url); } catch (err) { console.warn('openWindow failed', err); }
   })());
 });

@@ -1,0 +1,14 @@
+{
+  "status": {
+    "title": "Odśwież status bota",
+    "warn": "Odczyt sald i decyzji z łańcucha (ok. 20 s). Nic nie wysyła."
+  },
+  "pause": {
+    "title": "Wstrzymaj nowe wejścia",
+    "warn": "Bot nie otworzy nowej pozycji. Otwarta pozycja nadal wyjdzie według zwykłych reguł."
+  },
+  "resume": {
+    "title": "Wznów wejścia",
+    "warn": "Bot znów może otwierać pozycje (transakcje na żywo, 3000 WCSPR)."
+  }
+}

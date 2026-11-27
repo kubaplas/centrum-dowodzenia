@@ -26,12 +26,10 @@ CMD_LOG = f'{DATA}/logs/commands.jsonl'
 CONTROL = f'{DATA}/control.json'
 CMD_DIR = f'{STATE}/cmd'
 
-# Must match COMMANDS in hoststat.py. Only these names are ever queued.
-COMMANDS = {
-    'status': {'title': 'Odśwież status bota', 'warn': 'Odczyt sald i decyzji z łańcucha (ok. 20 s). Nic nie wysyła.'},
-    'pause':  {'title': 'Wstrzymaj nowe wejścia', 'warn': 'Bot nie otworzy nowej pozycji. Otwarta pozycja nadal wyjdzie według zwykłych reguł.'},
-    'resume': {'title': 'Wznów wejścia', 'warn': 'Bot znów może otwierać pozycje (transakcje na żywo, 3000 WCSPR).'},
-}
+# The closed list of panel commands: names, titles and warnings. hoststat.py reads the same file and runs only these
+# names (each needs a function there). Only these names are ever queued.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'commands.json'), encoding='utf-8') as _f:
+    COMMANDS = json.load(_f)
 CONFIRM_S = 60
 _pending = {}   # id -> {'cmd', 't', 'device'}; in memory, so a panel restart cancels unconfirmed requests
 
@@ -214,12 +212,6 @@ def watch_text(e):
     w = e.get('what', '')
     if w == 'xdex':
         return ('Okazja: Friendly Market ↔ CasperSwap', f"Pętla między giełdami daje ~{pl(e.get('net'), 0)} CSPR netto. Ręcznie: tools/casper-dex (transakcje za zgodą).")
-    if w.startswith('scspr_'):
-        # The sCSPR bot trades these itself; the watcher alert only matters when it is not live.
-        st = last_of(SCSPR_LOG, SCSPR_RARE).get('start')
-        if st and st.get('mode') == 'LIVE': return None
-        kind = 'kupno poniżej kursu → unstake' if w.endswith('buy_unstake') else 'stake → sprzedaż powyżej kursu'
-        return ('Okazja: sCSPR', f"{kind}: ~{pl(e.get('net'), 0)} CSPR przy {pl(e.get('size'), 0)} CSPR (różnica {pl(e.get('discount_pct'))}%).")
     if w.startswith('delta_'):
         side = w.split('_')[1].upper()
         return (f'Okazja: pula CD_{side} na cspr.trade', f"Odbiega od wyceny Delty o {pl(e.get('dev_pct'))}%: ~{pl(e.get('net'), 0)} CSPR netto przy {pl(e.get('size'), 0)}.")
@@ -413,7 +405,7 @@ def watch_view():
     ev = tail_jsonl(WATCH_LOG, 500)
     recs = [e for e in ev if e.get('event') == 'watch']
     last = recs[-1] if recs else None
-    series = [{'t': e['t'], 'xdex': (e.get('xdex') or {}).get('net'), 'scspr': (e.get('scspr') or {}).get('discount_pct'),
+    series = [{'t': e['t'], 'xdex': (e.get('xdex') or {}).get('net'),
                'delta_long': ((e.get('delta') or {}).get('long') or {}).get('dev_pct'),
                'delta_short': ((e.get('delta') or {}).get('short') or {}).get('dev_pct')} for e in recs[-72:]]
     return {'last': last, 'alerts': [e for e in ev if e.get('event') == 'alert'][-20:], 'series': series,

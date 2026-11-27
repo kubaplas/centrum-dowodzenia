@@ -109,8 +109,15 @@ def cmd_status(cache):
     cache['bot_status'] = bot_status()
     return cache['bot_status']['ok'], cache['bot_status']['text']
 
-# name -> function(cache) -> (ok, output). Adding a command = adding it here AND in the panel's COMMANDS.
-COMMANDS = {'status': cmd_status, 'pause': set_pause(True), 'resume': set_pause(False)}
+# name -> function(cache) -> (ok, output). The list of names, titles and warnings is commands.json (shared with the panel);
+# a new command = an entry there AND a function here. Only names in both are ever run.
+RUNNERS = {'status': cmd_status, 'pause': set_pause(True), 'resume': set_pause(False)}
+with open(os.path.join(HERE, 'commands.json'), encoding='utf-8') as _f:
+    _listed = set(json.load(_f))
+COMMANDS = {k: v for k, v in RUNNERS.items() if k in _listed}
+if set(RUNNERS) != _listed:
+    print(f'commands.json and RUNNERS differ: listed only {sorted(_listed - set(RUNNERS))}, '
+          f'runner only {sorted(set(RUNNERS) - _listed)}', flush=True)
 
 def recent_runs(seconds):
     n = 0; cut = time.time() - seconds
