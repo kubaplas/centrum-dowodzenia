@@ -12,7 +12,7 @@ It is also the only place where panel commands run. The panel (no sockets, read-
 into state/panel/cmd/<id>.json; this loop picks them up every few seconds, runs only the names in COMMANDS, writes
 data/logs/commands.jsonl and deletes the request. Nothing in a request is passed to a shell; only `cmd` is looked up.
 """
-import json, os, shutil, subprocess, time, urllib.request, urllib.error
+import json, os, re, shutil, subprocess, time, urllib.request, urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(os.path.dirname(HERE))   # repo root (services/panel -> ../..)
@@ -25,7 +25,13 @@ def sites():
     if env: return [s for s in env.split(',') if s]
     try: names = sorted(n for n in os.listdir(NGINX_DIR) if n.endswith('.kubaplas.pl'))
     except OSError: names = []
-    return [f'https://{n}/' for n in names]
+    return [f'https://{n}/{health_path(n)}' for n in names]
+
+def health_path(name):
+    """'health' when the vhost routes /health (an API-only site such as titler answers 404 on /), else ''."""
+    try:
+        with open(os.path.join(NGINX_DIR, name)) as f: return 'health' if re.search(r'location[^{]*\bhealth\b', f.read()) else ''
+    except OSError: return ''
 PM2 = os.environ.get('PM2_BIN') or shutil.which('pm2') or os.path.expanduser('~/.nvm/versions/node/v25.2.1/bin/pm2')
 CLAUDE = os.path.expanduser('~/.local/bin/claude')
 BOT_STATUS_EVERY = 300
