@@ -218,7 +218,7 @@ def watch_text(e):
     if w == 'flop_status':
         return ('FLOP: zmiana statusu testnetu', f"Było: {e.get('was') or '?'}. Jest: {e.get('status')}.")
     if w == 'flop_release':
-        return ('FLOP: nowe wydanie', 'Tagi: ' + ', '.join(e.get('tags') or []))
+        return ('FLOP: wydania z ostatniej doby' if e.get('digest') else 'FLOP: nowe wydanie', 'Tagi: ' + ', '.join(e.get('tags') or []))
     return (f'Obserwator: {w}', short(e))
 
 # ---------- alert loop ----------
