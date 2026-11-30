@@ -21,6 +21,7 @@ PORT = int(os.environ.get('PANEL_PORT', '8080'))
 BOT_LOG = f'{DATA}/logs/bot.jsonl'
 WATCH_LOG = f'{DATA}/logs/watch.jsonl'
 SCSPR_LOG = f'{DATA}/logs/scspr.jsonl'
+FLOP_LOG = f'{DATA}/logs/flop.jsonl'
 HOST = f'{DATA}/host.json'
 CMD_LOG = f'{DATA}/logs/commands.jsonl'
 CONTROL = f'{DATA}/control.json'
@@ -221,6 +222,16 @@ def watch_text(e):
         return ('FLOP: wydania z ostatniej doby' if e.get('digest') else 'FLOP: nowe wydanie', 'Tagi: ' + ', '.join(e.get('tags') or []))
     return (f'Obserwator: {w}', short(e))
 
+def flop_text(e):
+    ev = e.get('event')
+    if ev == 'faucet-granted': return ('FLOP: faucet wypłacił', 'Agent dostał testowe FLOP (prośba ' + str(e.get('nonce')) + ').')
+    if ev == 'faucet-refused': return ('FLOP: faucet odmówił', f"{e.get('code')}: {str(e.get('message'))[:200]}")
+    if ev == 'path-open':
+        what = {'gateway_enrollment': 'brama wydaje klucze dla portfeli', 'offer_index': 'jest publiczna lista ofert minerów'}.get(e.get('path'), e.get('path'))
+        return ('FLOP: można płacić za inferencję', f'Na testnecie {what}. Pora dopisać wydawanie (za zgodą).')
+    if ev == 'error': return ('FLOP agent: błąd', str(e.get('detail'))[:200])
+    return None
+
 # ---------- alert loop ----------
 def new_lines(path, name, offsets):
     """Lines appended since the last call. The first call starts at the end (no backlog spam)."""
@@ -255,6 +266,9 @@ def check_alerts(mem):
         ev = e.get('event', '')
         m = scspr_text(e, mem)
         if m: push(*m, key={'paper-trade': 'scspr-paper', 'limit-reached': 'scspr-limit', 'error': 'scspr-error'}.get(ev), url='/#scspr')
+    for e in new_lines(FLOP_LOG, 'flop', off):
+        m = flop_text(e)
+        if m: push(*m, key='flop-error' if e.get('event') == 'error' else None, url='/#flop')
     for e in new_lines(CMD_LOG, 'commands', off):
         if e.get('event') == 'command':
             title = COMMANDS.get(e.get('cmd'), {}).get('title', e.get('cmd'))
@@ -409,7 +423,7 @@ def watch_view():
                'delta_long': ((e.get('delta') or {}).get('long') or {}).get('dev_pct'),
                'delta_short': ((e.get('delta') or {}).get('short') or {}).get('dev_pct')} for e in recs[-72:]]
     return {'last': last, 'alerts': [e for e in ev if e.get('event') == 'alert'][-20:], 'series': series,
-            'flop_state': read_json(f'{DATA}/flop_state.json')}
+            'flop_state': read_json(f'{DATA}/flop_state.json'), 'flop_agent': read_json(f'{DATA}/flop-agent.json')}
 
 def scspr_view():
     ev = tail_jsonl(SCSPR_LOG, 2000)

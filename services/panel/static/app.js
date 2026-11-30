@@ -162,7 +162,16 @@ function flop(w) {
   if (f.error) { pill('flop-pill', 'bad', 'błąd'); $('flop-body').innerHTML = `<p class="mute">${esc(f.error)}</p>`; return; }
   pill('flop-pill', f.scored ? 'warn' : 'ok', f.scored ? 'faza oceniana!' : 'nieoceniana');
   $('flop-body').innerHTML = `<div class="lead">${f.scored ? 'Pora zbudować agenta (osobny portfel, do zatwierdzenia).' : 'Aktywność jeszcze się nie liczy do airdropu.'}</div>` +
-    kv('Status', esc(f.status || st.status || '–')) + kv('Wydania', (f.latest || []).map(esc).join('<br>') || '–');
+    kv('Status', esc(f.status || st.status || '–')) + kv('Wydania', (f.latest || []).map(esc).join('<br>') || '–') + flopAgent(w.flop_agent);
+}
+
+function flopAgent(a) {
+  if (!a) return kv('Agent', '<span class="mute">nie działa</span>');
+  const p = a.paths || {}, open = p.gateway_enrollment || p.offer_index;
+  const faucet = a.faucet_nonce ? `czeka (prośba ${esc(a.faucet_nonce)})` : a.granted ? `wypłacony ${esc(String(a.granted).slice(0, 16))}` : '–';
+  return kv('Agent', `${esc((a.address || '').slice(0, 8))}… · ${num(a.free, 4)} FLOP`) + kv('Faucet', faucet) +
+    kv('Płatna inferencja', open ? `${dot('warn')}otwarta` : `${dot('ok')}jeszcze zamknięta`) +
+    kv('Sprawdzone', esc(String(a.t || '–').slice(0, 16)));
 }
 
 function host(hst, now) {
