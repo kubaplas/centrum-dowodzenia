@@ -229,7 +229,7 @@ def flop_text(e):
     if ev == 'path-open':
         what = {'gateway_enrollment': 'brama wydaje klucze dla portfeli', 'offer_index': 'jest publiczna lista ofert minerów'}.get(e.get('path'), e.get('path'))
         return ('FLOP: można płacić za inferencję', f'Na testnecie {what}. Pora dopisać wydawanie (za zgodą).')
-    if ev == 'error': return ('FLOP agent: błąd', str(e.get('detail'))[:200])
+    if ev == 'error': return ('FLOP agent: błąd', f"Od {e.get('ticks', '?')} prób z rzędu ({e.get('where')}): " + str(e.get('detail'))[-160:])
     return None
 
 # ---------- alert loop ----------
