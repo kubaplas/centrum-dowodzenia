@@ -225,7 +225,11 @@ def watch_text(e):
 def flop_text(e):
     ev = e.get('event')
     if ev == 'faucet-granted': return ('FLOP: faucet wypłacił', 'Agent dostał testowe FLOP (prośba ' + str(e.get('nonce')) + ').')
-    if ev == 'faucet-refused': return ('FLOP: faucet odmówił', f"{e.get('code')}: {str(e.get('message'))[:200]}")
+    if ev == 'faucet-refused':
+        why = ': '.join(str(x) for x in (e.get('code'), e.get('message')) if x) or 'bez treści; agent sprawdzi saldo przy następnej próbie'
+        return ('FLOP: faucet odmówił', why[:200])
+    if ev == 'balance' and (e.get('free') or 0) > (e.get('was') or 0):
+        return ('FLOP: wpłynęło na portfel agenta', f"Saldo {pl(e.get('free'), 4)} FLOP (było {pl(e.get('was'), 4)}).")
     if ev == 'path-open':
         what = {'gateway_enrollment': 'brama wydaje klucze dla portfeli', 'offer_index': 'jest publiczna lista ofert minerów'}.get(e.get('path'), e.get('path'))
         return ('FLOP: można płacić za inferencję', f'Na testnecie {what}. Pora dopisać wydawanie (za zgodą).')
