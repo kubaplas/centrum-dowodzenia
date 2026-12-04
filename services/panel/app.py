@@ -155,7 +155,8 @@ BOT_PROBLEM = {
     'start': lambda e: ('Bot CD uruchomiony', 'Kontener bot wystartował (restart albo wdrożenie).'),
 }
 LIMITS = {'max-tx-per-day': 'osiągnięty dzienny limit transakcji', 'max-failed-per-day': 'za dużo nieudanych transakcji dziś',
-          'max-gas-per-day': 'osiągnięty dzienny limit gazu'}
+          'max-gas-per-day': 'osiągnięty dzienny limit gazu',
+          'max-loss-per-day': 'dzienna strata (gaz nieudanych + transakcje na minusie) przekroczyła limit'}
 
 def bot_text(e, mem):
     ev = e.get('event', '')
