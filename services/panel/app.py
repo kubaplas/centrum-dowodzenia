@@ -22,6 +22,7 @@ BOT_LOG = f'{DATA}/logs/bot.jsonl'
 WATCH_LOG = f'{DATA}/logs/watch.jsonl'
 SCSPR_LOG = f'{DATA}/logs/scspr.jsonl'
 FLOP_LOG = f'{DATA}/logs/flop.jsonl'
+XARB_LOG = f'{DATA}/logs/xarb.jsonl'
 HOST = f'{DATA}/host.json'
 CMD_LOG = f'{DATA}/logs/commands.jsonl'
 CONTROL = f'{DATA}/control.json'
@@ -192,6 +193,13 @@ def scspr_text(e, mem):
     if ev == 'trade-failed':
         return ('sCSPR: ' + ('nieudane kupno' if e.get('side') == 'buy' else 'nieudana sprzedaż'),
                 f"Pula zmieniła się przed wykonaniem (zwykle ktoś był szybszy). Strata tylko gaz {pl(e.get('gas'))} CSPR. {e.get('error') or ''}".strip())
+    if ev in ('stake-done', 'paper-stake') and e.get('purpose') == 'sell':
+        sim = ' (symulacja)' if ev == 'paper-stake' else ''
+        return (f"sCSPR: stake pod sprzedaż{sim}, zysk ~{pl(e.get('profit'), 0)} CSPR",
+                f"Stake {pl(e.get('cspr'), 0)} CSPR → ~{pl(e.get('expectSCSPR', e.get('expectScspr')))} sCSPR, zaraz sprzedaż do puli za ~{pl(e.get('saleOut'))} CSPR "
+                f"(cena {pl(e.get('price'), 4)}, kurs {pl(e.get('rate'), 4)})." + (f" Gaz {pl(e.get('gas'))} CSPR." if e.get('gas') else ''))
+    if ev == 'stake-failed':
+        return ('sCSPR: NIEUDANY stake', f"{e.get('error') or ''} Gaz {pl(e.get('gas'))} CSPR.")
     if ev == 'unstake-done':
         return (f"sCSPR: unstake {pl(e.get('scspr'), 0)} sCSPR",
                 f"~{pl(e.get('expectCspr'))} CSPR wróci ok. {local_time((datetime.now(timezone.utc) + timedelta(hours=(e.get('claimH') or 16) + 0.1)).isoformat())} "
@@ -207,6 +215,26 @@ def scspr_text(e, mem):
         errs = [t for t in mem.get('scspr_errs', []) if time.time() - t < 900] + [time.time()]
         mem['scspr_errs'] = errs
         if len(errs) == 3: return ('sCSPR: powtarzające się błędy', f"3 błędy w 15 min, ostatni: {e.get('message', '')}")
+    return None
+
+def xarb_text(e):
+    """Cross-venue arbitrage bot (services/delta-bot/xarb)."""
+    ev = e.get('event', '')
+    if ev == 'opportunity':
+        how = f"ręcznie ({e['manual']})" if e.get('manual') else 'bot wykona sam (jeśli tryb LIVE)'
+        return (f"Arbitraż: ~{pl(e.get('net'), 0)} CSPR netto", f"{e.get('path')}. Wejście {pl(e.get('size'), 0)} CSPR, gaz {pl(e.get('gas'), 0)}. {how}.")
+    if ev == 'paper-cycle':
+        return (f"Arbitraż (symulacja): ~{pl(e.get('expect_net'), 0)} CSPR", f"{e.get('path')}, wejście {pl(e.get('size'), 0)} CSPR. Tryb dry-run, nic nie wysłano.")
+    if ev == 'cycle-done':
+        return (f"Arbitraż: {spl(e.get('realized'))} CSPR", f"{e.get('path')}, wejście {pl(e.get('size'), 0)} CSPR, oczekiwano {spl(e.get('expect_net'))}, gaz {pl(e.get('gas_paid'))}.")
+    if ev == 'cycle-failed':
+        return ('Arbitraż: nieudany', f"{e.get('path')}: pierwsza transakcja odrzucona (ktoś był szybszy). Strata tylko gaz {pl(e.get('gas_paid'))} CSPR.")
+    if ev == 'halted':
+        return ('Arbitraż: ZATRZYMANY', f"{e.get('reason')}. Bot trzyma token i nic nie robi do `xarb resume` — trzeba zdecydować ręcznie.")
+    if ev == 'limit-reached':
+        return ('Arbitraż: limit dzienny', f"{LIMITS.get(e.get('limit'), e.get('limit'))}: {e.get('txs')} transakcji, {e.get('failed')} nieudanych, gaz {pl(e.get('gas'))} CSPR.")
+    if ev == 'error':
+        return ('Arbitraż: powtarzające się błędy', f"{e.get('streak')} przebiegów z rzędu: {str(e.get('message'))[:200]}")
     return None
 
 def watch_text(e):
@@ -270,6 +298,9 @@ def check_alerts(mem):
         ev = e.get('event', '')
         m = scspr_text(e, mem)
         if m: push(*m, key={'paper-trade': 'scspr-paper', 'limit-reached': 'scspr-limit', 'error': 'scspr-error'}.get(ev), url='/#scspr')
+    for e in new_lines(XARB_LOG, 'xarb', off):
+        m = xarb_text(e)
+        if m: push(*m, key={'paper-cycle': 'xarb-paper', 'error': 'xarb-error'}.get(e.get('event')), url='/#watch')
     for e in new_lines(FLOP_LOG, 'flop', off):
         m = flop_text(e)
         if m: push(*m, key='flop-error' if e.get('event') == 'error' else None, url='/#flop')
@@ -305,6 +336,9 @@ def check_alerts(mem):
     ticks = [e for e in tail_jsonl(BOT_LOG, 200) if e.get('event') == 'tick']
     if ticks and now - ts(ticks[-1]['t']) > BOT_STALE_S:
         problems['bot-stale'] = f"Bot nie zapisał ticku od {ticks[-1]['t'][:16]}."
+    xt = [e for e in tail_jsonl(XARB_LOG, 200) if e.get('event') == 'tick']
+    if xt and now - ts(xt[-1]['t']) > 25 * 60:
+        problems['xarb-stale'] = 'Bot arbitrażu (xarb) nie zapisał ticku od ' + xt[-1]['t'][:16] + '.'
     if last_of(SCSPR_LOG, SCSPR_RARE).get('start'):
         sticks = [e for e in tail_jsonl(SCSPR_LOG, 300) if e.get('event') == 'tick']
         if not sticks or now - ts(sticks[-1]['t']) > SCSPR_STALE_S:
