@@ -1,5 +1,5 @@
 """Host-side collector for the panel. Runs under pm2 on the server (not in Docker), because only the
-host can see pm2, Docker and the system. Every minute it writes ~/Projekty/centrum/data/host.json (CENTRUM_DIR),
+host can see pm2, Docker and the system. Every minute it writes ~/Projekty/farma-botow/data/host.json (BOTS_DIR),
 which the panel container reads read-only. The panel never gets the pm2 or Docker socket.
 
   pm2 start services/panel/hoststat.py --name panel-hoststat --interpreter python3 && pm2 save
@@ -16,9 +16,9 @@ import json, os, re, shutil, subprocess, time, urllib.request, urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(os.path.dirname(HERE))   # this repo's root (services/panel -> ../..): state/panel/cmd
-# The bots' checkout (kubaplas/centrum): its data/ is what the panel reads (mounted read-only), so host.json,
+# The bots' checkout (kubaplas/farma-botow): its data/ is what the panel reads (mounted read-only), so host.json,
 # commands.jsonl and the bot's pause file go there, and `bot status` runs there.
-CENTRUM = os.path.expanduser(os.environ.get('CENTRUM_DIR', '~/Projekty/centrum'))
+CENTRUM = os.path.expanduser(os.environ.get('BOTS_DIR', '~/Projekty/farma-botow'))
 OUT = os.path.join(CENTRUM, 'data', 'host.json')
 NGINX_DIR = os.path.expanduser('~/www/nginx-config')
 
@@ -67,7 +67,7 @@ def pm2_list():
     return rows
 
 def docker_list():
-    """Containers of both compose projects: the bots (centrum) and this one (panel, caddy)."""
+    """Containers of both compose projects: the bots (farma-botow) and this one (panel, caddy)."""
     rows = []
     for cwd in dict.fromkeys([CENTRUM, PROJECT]):
         code, out, err = run(['docker', 'compose', 'ps', '-a', '--format', 'json'], timeout=30, cwd=cwd)

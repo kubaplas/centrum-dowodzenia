@@ -1,19 +1,18 @@
 # centrum-dowodzenia — Centrum Dowodzenia: panel www, powiadomienia, monitoring serwera
 
 Właściciel (Kuba) pisze po polsku i oczekuje odpowiedzi po polsku. **Uwaga na nazwy:** „centrum” bez dopisku to
-dawna nazwa repo z botami (`kubaplas/farma-botow`, dawniej `centrum`); na serwerze boty mogą jeszcze leżeć w
-`~/Projekty/centrum` (projekt Dockera `centrum`), stąd `CENTRUM_DIR`/`CENTRUM_DATA`. Wydzielone 2026-12-07 z `kubaplas/centrum`
-(historia `services/panel` i `services/caddy` przeniesiona). Boty handlujące na Casprze zostały w repo botów; ich
+dawna nazwa repo z botami, dziś `kubaplas/farma-botow` (`~/Projekty/farma-botow`, projekt Dockera `farma-botow`). Wydzielone 2026-12-07 z repo botów (`kubaplas/farma-botow`, wtedy `centrum`)
+(historia `services/panel` i `services/caddy` przeniesiona). Boty handlujące na Casprze są w repo botów; ich
 `CLAUDE.md` opisuje boty, klucz konta i zasady transakcji (każda transakcja = osobna zgoda właściciela).
 
 ## Rozwój i wdrożenie
 
 Kod piszą sesje Claude Code w chmurze na gałęziach `claude/*`, z PR. **Każdy commit na `main` wdraża się sam**
 (decyzja właściciela): na serwerze pm2 `centrum-dowodzenia-deployer` — ten sam `deployer.py` co w centrum
-(`~/Projekty/centrum/services/deployer/`, opis w jego README), uruchomiony z `DEPLOY_REPO=~/Projekty/centrum-dowodzenia`.
+(`~/Projekty/farma-botow/services/deployer/`, opis w jego README), uruchomiony z `DEPLOY_REPO=~/Projekty/centrum-dowodzenia`.
 Co minutę: `git fetch` (deploy key tylko do odczytu w `~/.config/centrum-dowodzenia-deploy/`), sprawdzenie składni z `deploy.json`,
 `git pull --ff-only`, przebudowa zmienionych usług; panel ma health check i wraca do ostatniego dobrego obrazu.
-Zmiana `hoststat.py`/`commands.json` restartuje pm2 `panel-hoststat`. Log: `~/Projekty/centrum/data/logs/deploy-panel.jsonl`
+Zmiana `hoststat.py`/`commands.json` restartuje pm2 `panel-hoststat`. Log: `~/Projekty/farma-botow/data/logs/deploy-panel.jsonl`
 (panel wysyła pushe „Panel: …”), stan i pauza: `data/deploy-state.json`, `data/control-deploy.json` w tym repo.
 
 `hoststat.py` działa na hoście obok klucza Caspra, więc `main` tego repo to też kod z dostępem do konta: nie pushuj
@@ -31,20 +30,20 @@ Serwer `ssh ovh` (Debian 13, `kuba`, bez sudo), katalog `~/Projekty/centrum-dowo
 | pm2 `panel-hoststat` | kolektor hosta i wykonawca komend (`services/panel/hoststat.py`) |
 | pm2 `centrum-dowodzenia-deployer` | wdrożenia tego repo |
 
-Panel montuje tylko do odczytu `~/Projekty/centrum/data` (`CENTRUM_DATA`): logi botów (`bot`, `scspr`, `xarb`, `watch`,
+Panel montuje tylko do odczytu `~/Projekty/farma-botow/data` (`BOTS_DATA`): logi botów (`bot`, `scspr`, `xarb`, `watch`,
 `flop`, `deploy`, `deploy-panel`, `commands`), `state.json`, `scspr-unstakes.json`, `flop*.json`, `host.json`.
-**Format tych logów to umowa z repo centrum**: zmiana nazwy zdarzenia w bocie wymaga zmiany tutaj.
+**Format tych logów to umowa z repo farma-botow**: zmiana nazwy zdarzenia w bocie wymaga zmiany tutaj.
 
-- `hoststat.py` (`CENTRUM_DIR`, domyślnie `~/Projekty/centrum`): co minutę pisze `centrum/data/host.json` — pm2 (bez
+- `hoststat.py` (`BOTS_DIR`, domyślnie `~/Projekty/farma-botow`): co minutę pisze `farma-botow/data/host.json` — pm2 (bez
   zmiennych środowiskowych), `docker compose ps` obu projektów, strony (każdy vhost z `~/www/nginx-config/*.kubaplas.pl`;
-  `/health`, gdy vhost ma taką `location`), dysk/RAM, co 5 min `bot status` (w katalogu centrum), co 10 min `claude auth status`.
+  `/health`, gdy vhost ma taką `location`), dysk/RAM, co 5 min `bot status` (w katalogu botów), co 10 min `claude auth status`.
 - Stan (klucz VAPID, subskrypcje, offsety alarmów, kolejka komend `cmd/`) w `state/panel/`. Subskrypcje push są per
   domena: przeniesienie stanu zachowuje telefon. Panel nie ma klucza ani gniazd Dockera/pm2.
 - Powiadomienia: alarmy obserwatora, `enter-done`/`exit-done`, błędy botów, padnięte usługi (po 2 sprawdzeniach),
   brak ticków bota > 45 min, dysk > 90%, wygasające logowanie Claude, wdrożenia obu repo. POST wymaga nagłówka `X-Panel: 1`.
 - **Komendy:** `status`, `pause`, `resume`. Przycisk → `POST /api/command` → potwierdzenie → `POST /api/command/confirm`
   w 60 s → plik `state/panel/cmd/<id>.json` → `hoststat.py` (co 3 s) wykonuje tylko nazwy ze swojej listy, pisze
-  `centrum/data/logs/commands.jsonl`. Limity: jedna w kolejce, ważna 5 min, 20/h. `pause` = `centrum/data/control.json`
+  `farma-botow/data/logs/commands.jsonl`. Limity: jedna w kolejce, ważna 5 min, 20/h. `pause` = `farma-botow/data/control.json`
   (bot czyta przed każdym wejściem; wstrzymuje tylko NOWE wejścia; zepsuty plik = pauza). Nowa komenda = wpis
   w `services/panel/commands.json` + funkcja w `RUNNERS` w `hoststat.py`. Transakcji (`exit`, `unwrap`) celowo nie ma.
 - `findol-backup` to cron pm2 (03:15), `stopped` jest normalne. `titler` to samo API (404 na `/`).

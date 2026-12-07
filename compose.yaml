@@ -1,15 +1,15 @@
-# Centrum Dowodzenia on the server (~/Projekty/centrum-dowodzenia): the panel and its HTTPS front. The bots live in kubaplas/centrum
-# (~/Projekty/centrum); the panel reads their data/ read-only. Runtime files (gitignored, server only):
+# Centrum Dowodzenia on the server (~/Projekty/centrum-dowodzenia): the panel and its HTTPS front. The bots live in
+# kubaplas/farma-botow (~/Projekty/farma-botow); the panel reads their data/ read-only. Runtime files (gitignored, server only):
 #   state/panel/        VAPID key, push subscriptions, alert offsets, queued commands (state/panel/cmd)
 #   state/caddy-*/      caddy: certificates and ACME account
 #   secrets/caddy.env   CF_API_TOKEN (DNS edit on kubaplas.pl only, server IPs only); chmod 600
-#   .env                optional: CENTRUM_DATA, TS_IP, PANEL_PUBLIC_URL
+#   .env                optional: BOTS_DATA, TS_IP, PANEL_PUBLIC_URL
 # Deploys: centrum-dowodzenia-deployer (pm2) deploys every commit on main, see README.md.
 name: centrum-dowodzenia
 
 services:
   # Read-only panel + Web Push, localhost only; devices reach it through caddy.
-  # Host data comes from services/panel/hoststat.py (pm2 panel-hoststat, writes <centrum>/data/host.json).
+  # Host data comes from services/panel/hoststat.py (pm2 panel-hoststat, writes <farma-botow>/data/host.json).
   panel:
     build: ./services/panel
     restart: unless-stopped
@@ -19,7 +19,7 @@ services:
     ports:
       - "127.0.0.1:8090:8080"
     volumes:
-      - ${CENTRUM_DATA:-../centrum/data}:/data:ro
+      - ${BOTS_DATA:-../farma-botow/data}:/data:ro
       - ./state/panel:/state
     read_only: true
     tmpfs: [/tmp]
