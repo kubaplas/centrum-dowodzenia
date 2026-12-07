@@ -1,5 +1,5 @@
 {
-  "_doc": "Read by the deployer (code in kubaplas/centrum services/deployer, pm2 panel-deployer) from the commit being deployed. py_compile: host-side Python checked before anything is touched. last: deployed after everything else and rolled back if health does not answer. pm2: processes restarted when files under these paths change.",
+  "_doc": "Read by the deployer (code in kubaplas/centrum services/deployer, pm2 centrum-dowodzenia-deployer) from the commit being deployed. py_compile: host-side Python checked before anything is touched. last: deployed after everything else and rolled back if health does not answer. pm2: processes restarted when files under these paths change.",
   "tests": [],
   "py_compile": [
     "services/panel/app.py",

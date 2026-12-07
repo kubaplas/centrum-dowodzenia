@@ -1,15 +1,17 @@
-# panel — Centrum Dowodzenia: panel www, powiadomienia, monitoring serwera
+# centrum-dowodzenia — Centrum Dowodzenia: panel www, powiadomienia, monitoring serwera
 
-Właściciel (Kuba) pisze po polsku i oczekuje odpowiedzi po polsku. Wydzielone 2026-12-07 z `kubaplas/centrum`
-(historia `services/panel` i `services/caddy` przeniesiona). Boty handlujące na Casprze zostały w centrum; ich
+Właściciel (Kuba) pisze po polsku i oczekuje odpowiedzi po polsku. **Uwaga na nazwy:** „centrum” bez dopisku to
+dawna nazwa repo z botami (`kubaplas/farma-botow`, dawniej `centrum`); na serwerze boty mogą jeszcze leżeć w
+`~/Projekty/centrum` (projekt Dockera `centrum`), stąd `CENTRUM_DIR`/`CENTRUM_DATA`. Wydzielone 2026-12-07 z `kubaplas/centrum`
+(historia `services/panel` i `services/caddy` przeniesiona). Boty handlujące na Casprze zostały w repo botów; ich
 `CLAUDE.md` opisuje boty, klucz konta i zasady transakcji (każda transakcja = osobna zgoda właściciela).
 
 ## Rozwój i wdrożenie
 
 Kod piszą sesje Claude Code w chmurze na gałęziach `claude/*`, z PR. **Każdy commit na `main` wdraża się sam**
-(decyzja właściciela): na serwerze pm2 `panel-deployer` — ten sam `deployer.py` co w centrum
-(`~/Projekty/centrum/services/deployer/`, opis w jego README), uruchomiony z `DEPLOY_REPO=~/Projekty/panel`.
-Co minutę: `git fetch` (deploy key tylko do odczytu w `~/.config/panel-deploy/`), sprawdzenie składni z `deploy.json`,
+(decyzja właściciela): na serwerze pm2 `centrum-dowodzenia-deployer` — ten sam `deployer.py` co w centrum
+(`~/Projekty/centrum/services/deployer/`, opis w jego README), uruchomiony z `DEPLOY_REPO=~/Projekty/centrum-dowodzenia`.
+Co minutę: `git fetch` (deploy key tylko do odczytu w `~/.config/centrum-dowodzenia-deploy/`), sprawdzenie składni z `deploy.json`,
 `git pull --ff-only`, przebudowa zmienionych usług; panel ma health check i wraca do ostatniego dobrego obrazu.
 Zmiana `hoststat.py`/`commands.json` restartuje pm2 `panel-hoststat`. Log: `~/Projekty/centrum/data/logs/deploy-panel.jsonl`
 (panel wysyła pushe „Panel: …”), stan i pauza: `data/deploy-state.json`, `data/control-deploy.json` w tym repo.
@@ -20,14 +22,14 @@ Remote Control na `vps.kubaplas.pl` (tylko odczyt).
 
 ## Co działa i gdzie
 
-Serwer `ssh ovh` (Debian 13, `kuba`, bez sudo), katalog `~/Projekty/panel`, projekt Dockera `panel`:
+Serwer `ssh ovh` (Debian 13, `kuba`, bez sudo), katalog `~/Projekty/centrum-dowodzenia`, projekt Dockera `centrum-dowodzenia`:
 
 | Kontener/proces | Co robi |
 |---|---|
 | `panel` | aplikacja (`services/panel/app.py`, `static/`), `127.0.0.1:8090`, tylko odczyt + Web Push |
 | `caddy` | HTTPS `panel.kubaplas.pl`, tylko na adresie Tailscale `100.88.160.107:443`, cert przez DNS-01 Cloudflare |
 | pm2 `panel-hoststat` | kolektor hosta i wykonawca komend (`services/panel/hoststat.py`) |
-| pm2 `panel-deployer` | wdrożenia tego repo |
+| pm2 `centrum-dowodzenia-deployer` | wdrożenia tego repo |
 
 Panel montuje tylko do odczytu `~/Projekty/centrum/data` (`CENTRUM_DATA`): logi botów (`bot`, `scspr`, `xarb`, `watch`,
 `flop`, `deploy`, `deploy-panel`, `commands`), `state.json`, `scspr-unstakes.json`, `flop*.json`, `host.json`.
