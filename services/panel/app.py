@@ -25,6 +25,7 @@ FLOP_LOG = f'{DATA}/logs/flop.jsonl'
 XARB_LOG = f'{DATA}/logs/xarb.jsonl'
 HOST = f'{DATA}/host.json'
 CMD_LOG = f'{DATA}/logs/commands.jsonl'
+DEPLOY_LOG = f'{DATA}/logs/deploy.jsonl'
 CONTROL = f'{DATA}/control.json'
 CMD_DIR = f'{STATE}/cmd'
 
@@ -291,6 +292,21 @@ def new_lines(path, name, offsets):
         except ValueError: pass
     return out
 
+def deploy_text(e):
+    """services/deployer: one push per finished, failed or long-waiting deploy."""
+    ev, to = e.get('event'), (e.get('to') or '')[:8]
+    if ev == 'deploy-done':
+        what = ', '.join(e.get('recreated') or []) or 'bez zmian w kontenerach'
+        wait = f"; czeka: {', '.join(e['pending'])}" if e.get('pending') else ''
+        return f'Wdrożono {to}', f"{e.get('subject', '')} — {what}{wait}"
+    if ev == 'deploy-failed':
+        return f'Wdrożenie {to} NIEUDANE', f"{e.get('reason', '')}: {str(e.get('detail', ''))[-220:]}"
+    if ev == 'service-deployed':
+        return f"Wdrożono {e.get('service')} ({to})", f"po {e.get('waited_min', 0)} min czekania"
+    if ev == 'deploy-waiting':
+        return f"{e.get('service')} czeka na wdrożenie", f"{e.get('reason', '')} od {e.get('waited_min', 0)} min"
+    return None
+
 def check_alerts(mem):
     off = read_json(f'{STATE}/offsets.json', {})
     for e in new_lines(WATCH_LOG, 'watch', off):
@@ -314,6 +330,9 @@ def check_alerts(mem):
     for e in new_lines(FLOP_LOG, 'flop', off):
         m = flop_text(e)
         if m: push(*m, key='flop-error' if e.get('event') == 'error' else None, url='/#flop')
+    for e in new_lines(DEPLOY_LOG, 'deploy', off):
+        m = deploy_text(e)
+        if m: push(*m, key='deploy-waiting' if e.get('event') == 'deploy-waiting' else None, url='/')
     for e in new_lines(CMD_LOG, 'commands', off):
         if e.get('event') == 'command':
             title = COMMANDS.get(e.get('cmd'), {}).get('title', e.get('cmd'))
