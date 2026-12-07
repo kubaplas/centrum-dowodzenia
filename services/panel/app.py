@@ -36,7 +36,7 @@ CONFIRM_S = 60
 _pending = {}   # id -> {'cmd', 't', 'device'}; in memory, so a panel restart cancels unconfirmed requests
 
 # Bot events that deserve a push. *-failed and *-done are matched by suffix.
-BOT_PUSH = {'error', 'stuck', 'entry-blocked', 'exit-blocked', 'refuel-blocked', 'decision-skipped', 'start'}
+BOT_PUSH = {'error', 'stuck', 'entry-blocked', 'exit-blocked', 'refuel-blocked', 'approve-blocked', 'approve-done', 'decision-skipped', 'start'}
 COOLDOWN_S = 3600          # same alert key at most once an hour
 BOT_STALE_S = 45 * 60      # no tick for this long -> bot looks dead
 HOST_STALE_S = 5 * 60
@@ -146,6 +146,10 @@ SIDE = {'long': 'long', 'short': 'short', 'buy': 'kupno', 'sell': 'sprzedaż'}
 EXIT_WHY = {'nothing-left': 'przewaga wykorzystana', 'next-step-adverse': 'następny odczyt wyroczni byłby niekorzystny',
             'feed-unhealthy': 'wyrocznia niezdrowa', 'feed-invalid-cannot-withdraw': 'wyrocznia bez ceny'}
 BOT_PROBLEM = {
+    'approve-done': lambda e: ('Bot CD: odnowione pozwolenie na WCSPR',
+                               (f"Pozwolenie rynku Delty spadło do {pl(e.get('allowance'))} WCSPR (saldo {pl(e.get('wcspr'))}); bot ustawił je na maksimum. "
+                                if e.get('reason') else 'Ustawione ręcznie na maksimum. ') + f"Gaz {pl(e.get('gas'))} CSPR."),
+    'approve-blocked': lambda e: ('Bot CD: nie może odnowić pozwolenia', f"Za mało CSPR na gaz ({pl(e.get('native'))})."),
     'error': lambda e: ('Bot CD: błąd', f"{e.get('where', '')}: {e.get('message', '')}"),
     'stuck': lambda e: ('Bot CD: nie może wyjść z pozycji', 'Wyrocznia Styks nie podaje ceny, Delta blokuje wypłaty. Pozycja czeka na powrót wyroczni.'),
     'entry-blocked': lambda e: ('Bot CD: wejście zablokowane', f"Chciał wejść {e.get('side')}, ale: {e.get('reason')}."),
@@ -167,7 +171,12 @@ def bot_text(e, mem):
         return (f"Bot CD: wejście {SIDE.get(e.get('side'), e.get('side'))}",
                 f"Stawka {pl(e.get('stake'))} WCSPR, przewaga ~{pl((e.get('edge') or 0) * 100, 1)}%. {move}Gaz {pl(e.get('gas'))} CSPR.")
     if ev == 'exit-done':
-        ent = mem.pop('bot_enter', None) or next((x for x in reversed(read_jsonl_events(BOT_LOG, BOT_TX)) if x.get('event') == 'enter-done'), None)
+        # Only an entry that no earlier exit closed: a position opened outside the bot has no stake of its own.
+        ent = mem.pop('bot_enter', None)
+        if ent is None:
+            last = next((x for x in reversed(read_jsonl_events(BOT_LOG, BOT_TX))
+                         if x.get('t', '') < e.get('t', '') and x.get('event') in ('enter-done', 'exit-done') and not x.get('error')), None)
+            ent = last if last and last.get('event') == 'enter-done' else None
         stake = (ent or {}).get('stake')
         res = (e.get('value') or 0) - stake if stake else None
         title = f"Bot CD: wyjście z {e.get('side')}" + (f", {spl(res)} WCSPR" if res is not None else '')
