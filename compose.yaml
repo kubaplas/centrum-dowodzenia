@@ -1,0 +1,49 @@
+# Centrum Dowodzenia on the server (~/Projekty/panel): the panel and its HTTPS front. The bots live in kubaplas/centrum
+# (~/Projekty/centrum); the panel reads their data/ read-only. Runtime files (gitignored, server only):
+#   state/panel/        VAPID key, push subscriptions, alert offsets, queued commands (state/panel/cmd)
+#   state/caddy-*/      caddy: certificates and ACME account
+#   secrets/caddy.env   CF_API_TOKEN (DNS edit on kubaplas.pl only, server IPs only); chmod 600
+#   .env                optional: CENTRUM_DATA, TS_IP, PANEL_PUBLIC_URL
+# Deploys: panel-deployer (pm2) deploys every commit on main, see README.md.
+name: panel
+
+services:
+  # Read-only panel + Web Push, localhost only; devices reach it through caddy.
+  # Host data comes from services/panel/hoststat.py (pm2 panel-hoststat, writes <centrum>/data/host.json).
+  panel:
+    build: ./services/panel
+    restart: unless-stopped
+    user: "${BOT_UID:-1001}:${BOT_GID:-1001}"
+    environment:
+      PANEL_PUBLIC_URL: ${PANEL_PUBLIC_URL:-https://panel.kubaplas.pl}
+    ports:
+      - "127.0.0.1:8090:8080"
+    volumes:
+      - ${CENTRUM_DATA:-../centrum/data}:/data:ro
+      - ./state/panel:/state
+    read_only: true
+    tmpfs: [/tmp]
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # HTTPS for panel.kubaplas.pl, published only on the Tailscale address. Certificates via DNS-01 with secrets/caddy.env.
+  # Bridge network on purpose: egress is IPv4 only, and the token's IP filter rejects the server's IPv6
+  # (Cloudflare answers 429/971). If tailscale0 is not up yet at boot, publishing fails and the restart policy retries.
+  caddy:
+    build: ./services/caddy
+    restart: unless-stopped
+    env_file:
+      - path: secrets/caddy.env
+        required: true
+    ports:
+      - "${TS_IP:-100.88.160.107}:443:443"
+    volumes:
+      - ./state/caddy-data:/data
+      - ./state/caddy-config:/config
+    depends_on: [panel]
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"

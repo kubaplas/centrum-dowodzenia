@@ -1,6 +1,6 @@
 """Host-side collector for the panel. Runs under pm2 on the server (not in Docker), because only the
-host can see pm2, Docker and the system. Every minute it writes <repo>/data/host.json, which the panel
-container reads read-only. The panel never gets the pm2 or Docker socket.
+host can see pm2, Docker and the system. Every minute it writes ~/Projekty/centrum/data/host.json (CENTRUM_DIR),
+which the panel container reads read-only. The panel never gets the pm2 or Docker socket.
 
   pm2 start services/panel/hoststat.py --name panel-hoststat --interpreter python3 && pm2 save
 
@@ -15,8 +15,11 @@ data/logs/commands.jsonl and deletes the request. Nothing in a request is passed
 import json, os, re, shutil, subprocess, time, urllib.request, urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROJECT = os.path.dirname(os.path.dirname(HERE))   # repo root (services/panel -> ../..)
-OUT = os.path.join(PROJECT, 'data', 'host.json')
+PROJECT = os.path.dirname(os.path.dirname(HERE))   # this repo's root (services/panel -> ../..): state/panel/cmd
+# The bots' checkout (kubaplas/centrum): its data/ is what the panel reads (mounted read-only), so host.json,
+# commands.jsonl and the bot's pause file go there, and `bot status` runs there.
+CENTRUM = os.path.expanduser(os.environ.get('CENTRUM_DIR', '~/Projekty/centrum'))
+OUT = os.path.join(CENTRUM, 'data', 'host.json')
 NGINX_DIR = os.path.expanduser('~/www/nginx-config')
 
 def sites():
@@ -38,12 +41,12 @@ BOT_STATUS_EVERY = 300
 CLAUDE_EVERY = 600
 COLLECT_EVERY = 60
 CMD_DIR = os.path.join(PROJECT, 'state', 'panel', 'cmd')
-CMD_LOG = os.path.join(PROJECT, 'data', 'logs', 'commands.jsonl')
-CONTROL = os.path.join(PROJECT, 'data', 'control.json')   # read by the bot (CONTROL_FILE) before every entry
+CMD_LOG = os.path.join(CENTRUM, 'data', 'logs', 'commands.jsonl')
+CONTROL = os.path.join(CENTRUM, 'data', 'control.json')   # read by the bot (CONTROL_FILE) before every entry
 CMD_MAX_AGE_S = 300      # a confirmed request older than this is dropped, not run
 CMD_MAX_PER_HOUR = 20
 
-def run(cmd, timeout=60, cwd=PROJECT):
+def run(cmd, timeout=60, cwd=CENTRUM):
     try:
         env = {**os.environ, 'PATH': os.path.dirname(PM2) + os.pathsep + os.environ.get('PATH', '/usr/bin:/bin')}
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env)
@@ -64,10 +67,14 @@ def pm2_list():
     return rows
 
 def docker_list():
-    code, out, err = run(['docker', 'compose', 'ps', '-a', '--format', 'json'], timeout=30)
-    if code != 0: return {'error': (err or out)[-300:]}
-    lines = [json.loads(l) for l in out.splitlines() if l.strip().startswith('{')] if not out.strip().startswith('[') else json.loads(out)
-    return [{'service': c.get('Service'), 'state': c.get('State'), 'status': c.get('Status'), 'health': c.get('Health')} for c in lines]
+    """Containers of both compose projects: the bots (centrum) and this one (panel, caddy)."""
+    rows = []
+    for cwd in dict.fromkeys([CENTRUM, PROJECT]):
+        code, out, err = run(['docker', 'compose', 'ps', '-a', '--format', 'json'], timeout=30, cwd=cwd)
+        if code != 0: return {'error': (err or out)[-300:]}
+        lines = [json.loads(l) for l in out.splitlines() if l.strip().startswith('{')] if not out.strip().startswith('[') else json.loads(out)
+        rows += [{'service': c.get('Service'), 'state': c.get('State'), 'status': c.get('Status'), 'health': c.get('Health')} for c in lines]
+    return rows
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k): return None

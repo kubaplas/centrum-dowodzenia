@@ -26,6 +26,7 @@ XARB_LOG = f'{DATA}/logs/xarb.jsonl'
 HOST = f'{DATA}/host.json'
 CMD_LOG = f'{DATA}/logs/commands.jsonl'
 DEPLOY_LOG = f'{DATA}/logs/deploy.jsonl'
+DEPLOY_PANEL_LOG = f'{DATA}/logs/deploy-panel.jsonl'   # panel-deployer (this repo) writes it there
 CONTROL = f'{DATA}/control.json'
 CMD_DIR = f'{STATE}/cmd'
 
@@ -330,9 +331,10 @@ def check_alerts(mem):
     for e in new_lines(FLOP_LOG, 'flop', off):
         m = flop_text(e)
         if m: push(*m, key='flop-error' if e.get('event') == 'error' else None, url='/#flop')
-    for e in new_lines(DEPLOY_LOG, 'deploy', off):
-        m = deploy_text(e)
-        if m: push(*m, key='deploy-waiting' if e.get('event') == 'deploy-waiting' else None, url='/')
+    for path, name, who in ((DEPLOY_LOG, 'deploy', ''), (DEPLOY_PANEL_LOG, 'deploy-panel', 'Panel: ')):
+        for e in new_lines(path, name, off):
+            m = deploy_text(e)
+            if m: push(who + m[0], m[1], key=f'{name}-waiting' if e.get('event') == 'deploy-waiting' else None, url='/')
     for e in new_lines(CMD_LOG, 'commands', off):
         if e.get('event') == 'command':
             title = COMMANDS.get(e.get('cmd'), {}).get('title', e.get('cmd'))
