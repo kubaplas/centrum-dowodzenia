@@ -544,11 +544,71 @@ def account(bs, sv):
     parts['oldest_t'] = min(t)
     return parts
 
-def state():
-    host = read_json(HOST) or {}
-    bs = host.get('bot_status') or {}
+# ---------- asset history (chart) ----------
+# Range -> (span, bucket). Each bucket keeps its last reading: a day ~144 points, a week 168, a month ~186.
+ASSET_RANGES = {'day': (86400, 600), 'week': (7 * 86400, 3600), 'month': (31 * 86400, 4 * 3600)}
+
+def delta_steps():
+    """[(t, CSPR)] value held by the Delta bot after each of its transactions: the stake while in a position, the exit
+    value after it. An exit with no bot entry before it (a position opened by hand) adds to what was there."""
+    steps, val, own = [], None, False
+    for e in read_jsonl_events(BOT_LOG, BOT_TX):
+        if e.get('error'): continue
+        ev = e['event']
+        if ev == 'enter-done' and e.get('stake') is not None: val, own = float(e['stake']), True
+        elif ev == 'exit-done' and e.get('value') is not None:
+            val = float(e['value']) if own or val is None else val + float(e['value']); own = False
+        elif ev == 'refuel-done' and val is not None: val -= float(e.get('amount') or 0)
+        else: continue
+        steps.append((ts(e['t']), val))
+    return steps
+
+def step_at(steps, t, i):
+    """Walk a time-sorted [(t, v)] forward to t; returns (value at t or None, new index). Call in time order."""
+    while i + 1 < len(steps) and steps[i + 1][0] <= t: i += 1
+    return (steps[i][1] if steps and steps[i][0] <= t else None), i
+
+def asset_history(rng, now=None, live=None):
+    """Total account value in CSPR over a range, rebuilt from the logs: native CSPR, sCSPR at the staking rate and CSPR
+    on its way back from unstake from the sCSPR bot's 10-minute ticks; the Delta bot's part from its transactions;
+    the USD price from the Delta bot's ticks (spot). `live` (account()) is appended as the newest point when it has
+    both the bot's balances and native CSPR (else a missing part would show as a drop)."""
+    rng = rng if rng in ASSET_RANGES else 'day'
+    span, bucket = ASSET_RANGES[rng]
+    now = now or time.time(); start = now - span
+    sc = read_jsonl_events(SCSPR_LOG, {'tick', 'unstake-done'})
+    first_unstake = min((ts(e['t']) for e in sc if e['event'] == 'unstake-done'), default=None)
+    delta = delta_steps()
+    usd = [(ts(e['t']), e['spot']) for e in read_jsonl_events(BOT_LOG, {'tick'}) if e.get('spot')]
+    pts, di, ui = {}, 0, 0
+    for e in sc:
+        if e['event'] != 'tick' or e.get('native') is None: continue
+        t = ts(e['t'])
+        if t < start: continue
+        # Ticks from before the field existed cannot see CSPR in unstake; once an unstake was made, skip them.
+        if 'unstaking' not in e and first_unstake is not None and t >= first_unstake: continue
+        d, di = step_at(delta, t, di)
+        price, ui = step_at(usd, t, ui)
+        parts = {'native': e['native'], 'delta': d or 0, 'scspr': (e.get('scspr') or 0) * (e.get('rate') or 0),
+                 'unstaking': e.get('unstaking') or 0}
+        pts[t // bucket] = {'t': t, 'total': round(sum(parts.values()), 2), 'usd': price,
+                            **{k: round(v, 2) for k, v in parts.items()}}
+    out = [pts[k] for k in sorted(pts)]
+    if live and live.get('delta') is not None and live.get('native') is not None and (not out or out[-1]['t'] < now):
+        out.append({'t': int(now), 'total': round(live['total'], 2), 'usd': usd[-1][1] if usd else None, 'live': True,
+                    **{k: round(live.get(k) or 0, 2) for k in ('native', 'delta', 'scspr', 'unstaking')}})
+    return {'range': rng, 'start': int(start), 'now': int(now), 'points': out}
+
+def live_account(host=None):
+    """Bot status from host.json, with balances parsed out of its text (added in place: the page reads them there too)."""
+    bs = (host if host is not None else read_json(HOST) or {}).get('bot_status') or {}
     m = re.search(r'Balances\s+([\d,.]+) CSPR \| ([\d,.]+) WCSPR \| ([\d,.]+) CD_LONG \| ([\d,.]+) CD_SHORT', bs.get('text', ''))
     if m: bs['balances'] = dict(zip(('cspr', 'wcspr', 'long', 'short'), (float(x.replace(',', '')) for x in m.groups())))
+    return bs
+
+def state():
+    host = read_json(HOST) or {}
+    bs = live_account(host)
     bv = bot_view(); bv['pnl'] = bot_pnl(bs.get('balances'))
     sv = scspr_view()
     return {'now': int(time.time()), 'bot': bv, 'scspr': sv, 'account': account(bs, sv), 'watch': watch_view(), 'host': host, 'commands': commands_view(),
@@ -573,6 +633,9 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path.split('?')[0]
         if p == '/api/state': return self.send(200, state())
+        if p == '/api/assets':
+            q = dict(x.split('=', 1) for x in self.path.partition('?')[2].split('&') if '=' in x)
+            return self.send(200, asset_history(q.get('range', 'day'), live=account(live_account(), scspr_view())))
         if p == '/api/vapid': return self.send(200, {'key': vapid()[1]})
         name = 'index.html' if p == '/' else p.lstrip('/')
         f = os.path.realpath(os.path.join(STATIC, name))
