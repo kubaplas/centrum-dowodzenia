@@ -256,10 +256,74 @@ function notify(s) {
   $('notify-body').innerHTML = s.pushes.length ? `<details><summary>Ostatnie powiadomienia (${s.pushes.length})</summary><div class="list">${s.pushes.slice().reverse().map((p) => `<div><b>${esc(p.title)}</b> <span class="mute">${esc(new Date(p.t * 1000).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</span><br><span class="mute">${esc(p.body)}</span></div>`).join('')}</div></details>` : '<p class="note">Jeszcze nic nie wysłano.</p>';
 }
 
+// ---------- asset value chart (GET /api/assets?range=day|week|month) ----------
+let assetsRange = 'day', assetsData = null, assetsAt = 0;
+const RANGE_NAME = { day: 'doba', week: 'tydzień', month: 'miesiąc' };
+const fmtT = (t, r) => new Date(t * 1000).toLocaleString('pl-PL', r === 'day' ? { hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: '2-digit', ...(r === 'week' ? { hour: '2-digit', minute: '2-digit' } : {}) });
+
+async function loadAssets(force) {
+  if (!force && Date.now() - assetsAt < 5 * 60e3) return;
+  const r = assetsRange;
+  try {
+    const d = await (await fetch(`/api/assets?range=${r}`, { cache: 'no-store' })).json();
+    if (r !== assetsRange) return;
+    assetsData = d; assetsAt = Date.now(); drawAssets();
+  } catch (e) { $('assets').innerHTML = `<p class="mute">Błąd wykresu: ${esc(e.message)}</p>`; }
+}
+
+function drawAssets() {
+  const d = assetsData, box = $('assets'), pts = (d && d.points) || [];
+  if (pts.length < 2) { box.innerHTML = '<p class="mute">Za mało odczytów w tym zakresie.</p>'; return; }
+  const first = pts[0], last = pts[pts.length - 1], ch = last.total - first.total;
+  const W = Math.max(280, Math.round(box.clientWidth || 600)), H = 170, L = 46, R = 6, T = 8, B = 20;
+  let lo = Math.min(...pts.map((p) => p.total)), hi = Math.max(...pts.map((p) => p.total));
+  const pad = Math.max((hi - lo) * 0.08, hi * 0.002, 1); lo -= pad; hi += pad;
+  const x = (t) => L + ((t - d.start) / (d.now - d.start)) * (W - L - R);
+  const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  const path = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.total).toFixed(1)}`).join('');
+  const ticks = [0, 1, 2, 3].map((i) => lo + ((hi - lo) * (i + 0.5)) / 4);
+  const xt = [0, 1, 2, 3].map((i) => d.start + ((d.now - d.start) * (i + 0.5)) / 4);
+  const usd = last.usd ? ` · ≈ ${num(last.total * last.usd, 0)} $` : '';
+  box.innerHTML = `<div class="chg">${num(last.total, 0)} CSPR${usd} · <span class="${ch >= 0 ? 'pos' : 'neg'}">${signed(ch, 0)} CSPR (${pct((ch / first.total) * 100, 1)})</span> <span class="mute">za ${RANGE_NAME[d.range]}, od ${fmtT(first.t, d.range === 'day' ? 'week' : d.range)}</span></div>` +
+    `<div class="chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Wartość konta w CSPR, ${RANGE_NAME[d.range]}: od ${num(first.total, 0)} do ${num(last.total, 0)}">` +
+    ticks.map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${num(v, 0)}</text>`).join('') +
+    xt.map((t) => `<text class="axis" x="${x(t)}" y="${H - 4}" text-anchor="middle">${fmtT(t, d.range)}</text>`).join('') +
+    `<path class="area" d="${path}L${x(last.t)},${H - B}L${x(first.t)},${H - B}Z"/><path class="line" d="${path}"/>` +
+    `<line class="cross" id="as-x" y1="${T}" y2="${H - B}" visibility="hidden"/></svg>` +
+    `<span class="tip" id="as-tip" hidden></span></div>` +
+    `<p class="note">Z logów botów: CSPR luzem, sCSPR po kursie, unstake i bot Delty (w pozycji liczony po stawce). ${pts.length} odczytów.</p>`;
+  const chart = box.querySelector('.chart'), svg = chart.querySelector('svg'), cross = $('as-x'), tip = $('as-tip');
+  const show = (ev) => {
+    const r = svg.getBoundingClientRect(), cx = ((ev.clientX - r.left) / r.width) * W;
+    let best = pts[0];
+    for (const p of pts) if (Math.abs(x(p.t) - cx) < Math.abs(x(best.t) - cx)) best = p;
+    const px = x(best.t);
+    cross.setAttribute('x1', px); cross.setAttribute('x2', px); cross.setAttribute('visibility', 'visible');
+    tip.innerHTML = `<span>${new Date(best.t * 1000).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}${best.live ? ' · teraz' : ''}</span><br>` +
+      `<b>${num(best.total, 0)} CSPR</b>${best.usd ? ` <span>≈ ${num(best.total * best.usd, 0)} $</span>` : ''}<br>` +
+      `<span>luzem ${num(best.native, 0)} · Delta ${num(best.delta, 0)} · sCSPR ${num(best.scspr, 0)}${best.unstaking ? ` · unstake ${num(best.unstaking, 0)}` : ''}</span>`;
+    tip.hidden = false;
+    const left = (px / W) * r.width, tw = tip.offsetWidth;
+    tip.style.left = `${Math.max(0, Math.min(r.width - tw, left - tw / 2))}px`;
+    tip.style.top = `${Math.max(0, (y(best.total) / H) * r.height - tip.offsetHeight - 10)}px`;
+  };
+  const hide = () => { cross.setAttribute('visibility', 'hidden'); tip.hidden = true; };
+  chart.addEventListener('pointermove', show); chart.addEventListener('pointerdown', show); chart.addEventListener('pointerleave', hide);
+}
+
+let assetsW = 0;
+window.addEventListener('resize', () => { const w = $('assets').clientWidth; if (assetsData && Math.abs(w - assetsW) > 20) { assetsW = w; drawAssets(); } });
+for (const b of document.querySelectorAll('#assets-range button')) b.onclick = () => {
+  assetsRange = b.dataset.r;
+  for (const o of document.querySelectorAll('#assets-range button')) o.setAttribute('aria-pressed', String(o === b));
+  loadAssets(true);
+};
+
 async function load() {
   try {
     const s = await (await fetch('/api/state', { cache: 'no-store' })).json();
     account(s.account); bot(s.bot, s.host); cmds(s.commands); scspr(s.scspr); watch(s.watch); flop(s.watch); host(s.host, s.now); claude(s.host.claude); notify(s);
+    loadAssets();
     $('upd').textContent = `odświeżono ${new Date().toLocaleTimeString('pl-PL')}`;
   } catch (e) { $('upd').textContent = `błąd: ${e.message}`; }
 }
