@@ -388,7 +388,7 @@ function drawTraffic() {
   chart.addEventListener('pointermove', show); chart.addEventListener('pointerdown', show); chart.addEventListener('pointerleave', hide);
 
   const top = d.top || {};
-  const site = (k) => (k === 'nginx' ? 'wspólny log nginxa (strony bez własnego)' : k);
+  const site = (k) => (k === 'nginx' ? 'wspólny log nginxa (bez nazwy strony)' : k);
   const rows = (list, f = (k) => k) => `<table>${list.map(([k, n]) => `<tr><td style="max-width:240px;overflow:hidden;text-overflow:ellipsis">${esc(f(k))}</td><td>${num(n, 0)}</td></tr>`).join('')}</table>`;
   let m = '';
   if (d.sites.length) m += `<div class="sub">Strony · ${RANGE_NAME[d.range]}</div>${rows(d.sites.slice(0, 8), site)}`;

@@ -11,7 +11,8 @@ Logs: NGINX_ACCESS_LOGS="path[=vhost],..." if set; else every `access_log` in ~/
 is the file name) plus /var/log/nginx/access.log (vhost "nginx", i.e. all sites without their own log). /var/log/nginx is
 www-data:adm 640 on Debian: the user running hoststat needs the adm group (`sudo usermod -aG adm kuba`, then `pm2 save && pm2 update` so the daemon gets the group).
 Format: nginx "combined" (anything after the user agent is ignored). If the format starts with $host (e.g.
-`log_format vhosts '$host $remote_addr - ...'`), the first field is taken as the vhost.
+`log_format vhosts '$host $remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer"
+"$http_user_agent"'`), the first field is taken as the vhost; a log can switch formats mid-file.
 
 Rotation: the offset is kept with the file's inode. When the inode changes, the rest of the old file is read from
 <path>.1 (logrotate's delaycompress leaves it plain), then the new file from 0. A file smaller than the offset is read
@@ -30,7 +31,8 @@ BACKFILL_BYTES = 30 * 2**20     # per file on first sight
 MAX_READ_BYTES = 40 * 2**20     # per file per round; the rest waits for the next round
 DEFAULT_LOG = '/var/log/nginx/access.log'
 
-LINE = re.compile(r'^(?:(?P<host>[\w.-]+\.[a-z]{2,}(?::\d+)?) )?(?P<ip>[0-9a-fA-F.:]+) \S+ \S+ \[(?P<time>[^\]]+)\] '
+# Optional $host first (log_format vhosts '$host $remote_addr - ...'): taken only when an address and `- user [` follow.
+LINE = re.compile(r'^(?:(?P<host>\S+) (?=[0-9a-fA-F.:]+ \S+ \S+ \[))?(?P<ip>[0-9a-fA-F.:]+) \S+ \S+ \[(?P<time>[^\]]+)\] '
                   r'"(?P<req>[^"]*)" (?P<status>\d{3}) (?P<bytes>\d+|-)(?: "(?P<ref>[^"]*)" "(?P<ua>[^"]*)")?')
 BOT_UA = re.compile(r'bot|crawl|spider|slurp|curl|wget|python|go-http|java/|okhttp|libwww|httpclient|axios|node-fetch|'
                     r'scan|zgrab|masscan|nmap|nuclei|headless|monitor|uptime|feed|preview|facebookexternalhit|^-?$', re.I)
@@ -74,7 +76,11 @@ def parse(line):
     path = parts[1] if len(parts) >= 2 else ''
     path = path.split('?', 1)[0].split('#', 1)[0][:120] or '/'
     if not path.startswith('/'): path = '(inne)'      # CONNECT, absolute URLs, garbage
-    return {'t': t, 'ip': m['ip'], 'host': (m['host'] or '').split(':')[0] or None, 'path': path,
+    host = (m['host'] or '').lower()
+    host = host.rsplit(':', 1)[0] if host.count(':') == 1 else host
+    if host and (re.fullmatch(r'[\d.]+|[0-9a-f:]+|\[[0-9a-f:]+\]', host) or host in ('_', '-', 'localhost')):
+        host = '(adres IP / bez nazwy)'          # direct hits on the server's address, mostly scanners
+    return {'t': t, 'ip': m['ip'], 'host': host[:60] or None, 'path': path,
             'status': int(m['status']), 'bytes': 0 if m['bytes'] == '-' else int(m['bytes']), 'ua': m['ua'] or ''}
 
 def _blank(t, hourly=False):
