@@ -6,7 +6,7 @@ i Dockera, stron i serwera, powiadomienia Web Push i kilka komend (pauza bota). 
 ```
 compose.yaml            panel + caddy (projekt Dockera `centrum-dowodzenia`)
 deploy.json             co sprawdza i restartuje centrum-dowodzenia-deployer
-services/panel/         app.py (serwer www + alarmy), static/, commands.json, hoststat.py (pm2 na hoście)
+services/panel/         app.py (serwer www + alarmy), static/, commands.json, hoststat.py (pm2 na hoście), traffic.py (ruch z logów nginxa)
 services/caddy/         HTTPS z certyfikatem przez Cloudflare DNS-01
 ```
 

@@ -7,12 +7,14 @@ which the panel container reads read-only. The panel never gets the pm2 or Docke
 Environment variables (pm2 environment, the server's own copy): none required. Optional: PANEL_SITES (comma-separated URLs);
 without it the sites are the vhosts in ~/www/nginx-config named <name>.kubaplas.pl (backups like *.bak-* are skipped).
 Writes no secrets: pm2 environments are dropped, and only name/status/numbers are kept.
+nginx traffic (traffic.py): every round also reads the access logs and writes data/traffic.json (NGINX_ACCESS_LOGS optional).
 
 It is also the only place where panel commands run. The panel (no sockets, read-only data) drops confirmed requests
 into state/panel/cmd/<id>.json; this loop picks them up every few seconds, runs only the names in COMMANDS, writes
 data/logs/commands.jsonl and deletes the request. Nothing in a request is passed to a shell; only `cmd` is looked up.
 """
-import json, os, re, shutil, subprocess, time, urllib.request, urllib.error
+import json, os, re, shutil, subprocess, time, traceback, urllib.request, urllib.error
+import traffic
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(os.path.dirname(HERE))   # this repo's root (services/panel -> ../..): state/panel/cmd
@@ -41,6 +43,8 @@ BOT_STATUS_EVERY = 300
 CLAUDE_EVERY = 600
 COLLECT_EVERY = 60
 CMD_DIR = os.path.join(PROJECT, 'state', 'panel', 'cmd')
+TRAFFIC_OUT = os.path.join(CENTRUM, 'data', 'traffic.json')                    # nginx traffic aggregates (traffic.py)
+TRAFFIC_STATE = os.path.join(PROJECT, 'state', 'panel', 'traffic-state.json')  # offsets, salt, open buckets
 CMD_LOG = os.path.join(CENTRUM, 'data', 'logs', 'commands.jsonl')
 CONTROL = os.path.join(CENTRUM, 'data', 'control.json')   # read by the bot (CONTROL_FILE) before every entry
 CMD_MAX_AGE_S = 300      # a confirmed request older than this is dropped, not run
@@ -182,6 +186,7 @@ def process_commands(cache):
 
 def main():
     last_bot = last_claude = last_collect = 0; cache = {}
+    tr = traffic.Traffic(TRAFFIC_OUT, TRAFFIC_STATE, NGINX_DIR)
     while True:
         now = time.time()
         ran = process_commands(cache)
@@ -191,6 +196,9 @@ def main():
             if now - last_claude >= CLAUDE_EVERY: cache['claude'] = claude_status(); last_claude = now
             rec = {'t': int(now), 'pm2': pm2_list(), 'docker': docker_list(), 'sites': [site(u) for u in sites()], 'system': system(), **cache}
             write_atomic(OUT, rec)
+            if not ran or now - last_collect >= COLLECT_EVERY:
+                try: tr.collect()
+                except Exception: print('traffic:', traceback.format_exc()[-800:], flush=True)
             last_collect = now
             if '--once' in os.sys.argv: return print(json.dumps(rec, indent=1)[:4000])
         time.sleep(3)
