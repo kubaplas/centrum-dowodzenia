@@ -347,7 +347,7 @@ function drawTraffic() {
       `<div class="lead">${tot.req ? num((auto / tot.req) * 100, 0) : 0}% boty i skanery · transfer ${bytes(tot.bytes)} · dane ${ago(d.t)}</div>` +
       kv('Odpowiedzi', `${num(tot.s2, 0)} / ${num(tot.s3, 0)} / ${num(tot.s4, 0)} / <b class="${tot.s5 ? 'neg' : ''}">${num(tot.s5, 0)}</b>`, '2xx / 3xx / 4xx / 5xx') +
       kv('Skanery', num(tot.scan, 0), 'błąd 4xx na ścieżkach typu /.env, wp-login, .php');
-  for (const b of broken) h += `<div class="banner">${esc(b.path)}: ${esc(b.error)}${/uprawnie/.test(b.error) ? '. Raz na serwerze: <code>sudo usermod -aG adm kuba</code>, potem <code>pm2 save && pm2 update</code> (demon pm2 musi wstać na nowo, żeby dostał grupę).' : ''}</div>`;
+  for (const b of broken) h += `<div class="banner">${esc(b.path)}: ${esc(b.error)}${/uprawnie/.test(b.error) && !/grupy:[^;]*\badm\b/.test(b.error) ? '. Raz na serwerze: <code>sudo usermod -aG adm kuba</code>, potem <code>pm2 save && pm2 update</code> (demon pm2 musi wstać na nowo, żeby dostał grupę).' : ''}</div>`;
   $('traffic-body').innerHTML = h;
 
   const box = $('traffic-chart');
@@ -388,7 +388,7 @@ function drawTraffic() {
   chart.addEventListener('pointermove', show); chart.addEventListener('pointerdown', show); chart.addEventListener('pointerleave', hide);
 
   const top = d.top || {};
-  const site = (k) => (k === 'nginx' ? 'wspólny log nginxa (strony bez własnego)' : k);
+  const site = (k) => (k === 'nginx' ? 'wspólny log nginxa (bez nazwy strony)' : k);
   const rows = (list, f = (k) => k) => `<table>${list.map(([k, n]) => `<tr><td style="max-width:240px;overflow:hidden;text-overflow:ellipsis">${esc(f(k))}</td><td>${num(n, 0)}</td></tr>`).join('')}</table>`;
   let m = '';
   if (d.sites.length) m += `<div class="sub">Strony · ${RANGE_NAME[d.range]}</div>${rows(d.sites.slice(0, 8), site)}`;

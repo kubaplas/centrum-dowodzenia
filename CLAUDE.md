@@ -44,6 +44,7 @@ Panel montuje tylko do odczytu `~/Projekty/farma-botow/data` (`BOTS_DATA`): logi
   Offsety i hasze adresów: `state/panel/traffic-state.json`. Panel: `GET /api/traffic?range=day|week|month`, karta „Ruch”.
   `/var/log/nginx` to `www-data:adm 640`: `kuba` musi być w grupie `adm` (inaczej karta pokazuje „brak uprawnień”).
   Za proxy Cloudflare `$remote_addr` to adres CF, więc „adresy” liczą krawędzie CF, dopóki nginx nie ma `real_ip_header CF-Connecting-IP`.
+  Podział na strony: osobny `access_log` w vhoście albo `log_format` z `$host` na początku (traffic.py rozpozna oba formaty).
   Grafana/Loki odrzucone 2026-12-17 (0,5–1 GB RAM i osobny UI dla kilku małych vhostów).
 - Stan (klucz VAPID, subskrypcje, offsety alarmów, kolejka komend `cmd/`) w `state/panel/`. Subskrypcje push są per
   domena: przeniesienie stanu zachowuje telefon. Panel nie ma klucza ani gniazd Dockera/pm2.
