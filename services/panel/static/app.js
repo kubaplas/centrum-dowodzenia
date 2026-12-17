@@ -319,11 +319,98 @@ for (const b of document.querySelectorAll('#assets-range button')) b.onclick = (
   loadAssets(true);
 };
 
+// ---------- nginx traffic (GET /api/traffic?range=day|week|month) ----------
+let trafficRange = 'day', trafficData = null, trafficAt = 0, trafficW = 0;
+const bytes = (b) => (b >= 1e9 ? `${num(b / 1e9, 1)} GB` : b >= 1e6 ? `${num(b / 1e6, 1)} MB` : `${num(b / 1e3, 0)} kB`);
+const BUCKET_NAME = { 300: '5 min', 3600: 'godz.', 14400: '4 h' };
+
+async function loadTraffic(force) {
+  if (!force && Date.now() - trafficAt < 60e3) return;
+  const r = trafficRange;
+  try {
+    const d = await (await fetch(`/api/traffic?range=${r}`, { cache: 'no-store' })).json();
+    if (r !== trafficRange) return;
+    trafficData = d; trafficAt = Date.now(); drawTraffic();
+  } catch (e) { $('traffic-chart').innerHTML = `<p class="mute">Błąd wykresu: ${esc(e.message)}</p>`; }
+}
+
+function drawTraffic() {
+  // The bucket still being filled is left off the chart (it would read as a sudden drop); the totals include it.
+  const d = trafficData, pts = (d.points || []).filter((p) => p.t + d.bucket <= d.now), tot = d.totals || {}, src = d.sources || [];
+  const broken = src.filter((s) => !s.ok), stale = !d.t || Date.now() / 1000 - d.t > 600;
+  const all = d.points || [], hours = (d.now - Math.max(d.start, all.length ? all[0].t : d.now)) / 3600;
+  pill('traffic-pill', !d.t || stale ? 'bad' : broken.length ? 'warn' : 'ok',
+    !d.t ? 'brak danych' : stale ? 'nieaktualne' : broken.length ? `${broken.length} log(i) bez dostępu` : `${num(tot.req / Math.max(hours, 1), 0)} żądań/h`);
+  const auto = tot.bots + tot.scan;
+  let h = !d.t ? '<p class="mute">Kolektor jeszcze nic nie zapisał (pm2 panel-hoststat, plik data/traffic.json).</p>'
+    : `<div class="big">${num(tot.req, 0)} <small>żądań · ${RANGE_NAME[d.range]}</small></div>` +
+      `<div class="lead">${tot.req ? num((auto / tot.req) * 100, 0) : 0}% boty i skanery · transfer ${bytes(tot.bytes)} · dane ${ago(d.t)}</div>` +
+      kv('Odpowiedzi', `${num(tot.s2, 0)} / ${num(tot.s3, 0)} / ${num(tot.s4, 0)} / <b class="${tot.s5 ? 'neg' : ''}">${num(tot.s5, 0)}</b>`, '2xx / 3xx / 4xx / 5xx') +
+      kv('Skanery', num(tot.scan, 0), 'błąd 4xx na ścieżkach typu /.env, wp-login, .php');
+  for (const b of broken) h += `<div class="banner">${esc(b.path)}: ${esc(b.error)}${/uprawnie/.test(b.error) ? '. Raz na serwerze: <code>sudo usermod -aG adm kuba</code>, potem <code>pm2 save && pm2 update</code> (demon pm2 musi wstać na nowo, żeby dostał grupę).' : ''}</div>`;
+  $('traffic-body').innerHTML = h;
+
+  const box = $('traffic-chart');
+  if (pts.length < 2) { box.innerHTML = '<p class="mute">Za mało danych w tym zakresie.</p>'; $('traffic-more').innerHTML = ''; return; }
+  const W = Math.max(280, Math.round(box.clientWidth || 600)), H = 170, L = 40, R = 6, T = 8, B = 20;
+  trafficW = W;
+  const hi = Math.max(...pts.map((p) => p.req)) * 1.08 || 1;
+  const x = (t) => L + ((t + d.bucket / 2 - d.start) / (d.now - d.start)) * (W - L - R);
+  const y = (v) => T + (1 - v / hi) * (H - T - B);
+  const line = (f) => pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(f(p)).toFixed(1)}`).join('');
+  const area = (f) => `${line(f)}L${x(pts[pts.length - 1].t).toFixed(1)},${H - B}L${x(pts[0].t).toFixed(1)},${H - B}Z`;
+  const yt = [0.25, 0.5, 0.75, 1].map((f) => (hi / 1.08) * f);
+  const xt = [0, 1, 2, 3].map((i) => d.start + ((d.now - d.start) * (i + 0.5)) / 4);
+  box.innerHTML = `<div class="chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Żądania na ${BUCKET_NAME[d.bucket] || 'przedział'}, ${RANGE_NAME[d.range]}">` +
+    yt.map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${num(v, 0)}</text>`).join('') +
+    xt.map((t) => `<text class="axis" x="${x(t)}" y="${H - 4}" text-anchor="middle">${fmtT(t, d.range)}</text>`).join('') +
+    `<path class="area" d="${area((p) => p.req)}"/><path class="area auto" d="${area((p) => p.bots + p.scan)}"/>` +
+    `<path class="line" d="${line((p) => p.req)}"/><path class="line err" d="${line((p) => p.s5)}"/>` +
+    `<line class="cross" id="tr-x" y1="${T}" y2="${H - B}" visibility="hidden"/></svg><span class="tip" id="tr-tip" hidden></span></div>` +
+    `<div class="legend"><span><i style="background:var(--acc)"></i>wszystkie</span><span><i style="background:var(--mute)"></i>boty i skanery</span>` +
+    `<span><i style="background:var(--bad)"></i>błędy 5xx</span><span>na ${BUCKET_NAME[d.bucket] || 'przedział'}</span></div>`;
+  const chart = box.querySelector('.chart'), svg = chart.querySelector('svg'), cross = $('tr-x'), tip = $('tr-tip');
+  const show = (ev) => {
+    const r = svg.getBoundingClientRect(), cx = ((ev.clientX - r.left) / r.width) * W;
+    let best = pts[0];
+    for (const p of pts) if (Math.abs(x(p.t) - cx) < Math.abs(x(best.t) - cx)) best = p;
+    const px = x(best.t);
+    cross.setAttribute('x1', px); cross.setAttribute('x2', px); cross.setAttribute('visibility', 'visible');
+    tip.innerHTML = `<span>${new Date(best.t * 1000).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} · ${BUCKET_NAME[d.bucket] || ''}</span><br>` +
+      `<b>${num(best.req, 0)} żądań</b> <span>· ${num(best.uniq, 0)} adresów</span><br>` +
+      `<span>boty ${num(best.bots, 0)} · skanery ${num(best.scan, 0)} · 4xx ${num(best.s4, 0)} · 5xx ${num(best.s5, 0)} · ${bytes(best.bytes)}</span>`;
+    tip.hidden = false;
+    const left = (px / W) * r.width, tw = tip.offsetWidth;
+    tip.style.left = `${Math.max(0, Math.min(r.width - tw, left - tw / 2))}px`;
+    tip.style.top = `${Math.max(0, (y(best.req) / H) * r.height - tip.offsetHeight - 10)}px`;
+  };
+  const hide = () => { cross.setAttribute('visibility', 'hidden'); tip.hidden = true; };
+  chart.addEventListener('pointermove', show); chart.addEventListener('pointerdown', show); chart.addEventListener('pointerleave', hide);
+
+  const top = d.top || {};
+  const site = (k) => (k === 'nginx' ? 'wspólny log nginxa (strony bez własnego)' : k);
+  const rows = (list, f = (k) => k) => `<table>${list.map(([k, n]) => `<tr><td style="max-width:240px;overflow:hidden;text-overflow:ellipsis">${esc(f(k))}</td><td>${num(n, 0)}</td></tr>`).join('')}</table>`;
+  let m = '';
+  if (d.sites.length) m += `<div class="sub">Strony · ${RANGE_NAME[d.range]}</div>${rows(d.sites.slice(0, 8), site)}`;
+  if ((top.paths || []).length) m += `<details><summary>Najczęstsze ścieżki · 24 h</summary>${rows(top.paths)}</details>`;
+  if ((top.scan_paths || []).length) m += `<details><summary>Czego szukają skanery · 24 h</summary>${rows(top.scan_paths)}</details>`;
+  m += `<details><summary>Źródła (${src.length})</summary><div class="list">${src.map((s) => `<div>${dot(s.ok ? 'ok' : 'bad')}${esc(s.path)} <span class="mute">→ ${esc(site(s.site))}${s.ok ? '' : ' · ' + esc(s.error)}</span></div>`).join('')}` +
+    `${d.bad_lines ? `<div class="mute">Linie w nieznanym formacie: ${num(d.bad_lines, 0)}</div>` : ''}</div></details>`;
+  $('traffic-more').innerHTML = m;
+}
+
+window.addEventListener('resize', () => { const w = $('traffic-chart').clientWidth; if (trafficData && Math.abs(w - trafficW) > 20) drawTraffic(); });
+for (const b of document.querySelectorAll('#traffic-range button')) b.onclick = () => {
+  trafficRange = b.dataset.r;
+  for (const o of document.querySelectorAll('#traffic-range button')) o.setAttribute('aria-pressed', String(o === b));
+  loadTraffic(true);
+};
+
 async function load() {
   try {
     const s = await (await fetch('/api/state', { cache: 'no-store' })).json();
     account(s.account); bot(s.bot, s.host); cmds(s.commands); scspr(s.scspr); watch(s.watch); flop(s.watch); host(s.host, s.now); claude(s.host.claude); notify(s);
-    loadAssets();
+    loadAssets(); loadTraffic();
     $('upd').textContent = `odświeżono ${new Date().toLocaleTimeString('pl-PL')}`;
   } catch (e) { $('upd').textContent = `błąd: ${e.message}`; }
 }

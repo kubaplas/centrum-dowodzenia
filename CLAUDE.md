@@ -37,6 +37,14 @@ Panel montuje tylko do odczytu `~/Projekty/farma-botow/data` (`BOTS_DATA`): logi
 - `hoststat.py` (`BOTS_DIR`, domyślnie `~/Projekty/farma-botow`): co minutę pisze `farma-botow/data/host.json` — pm2 (bez
   zmiennych środowiskowych), `docker compose ps` obu projektów, strony (każdy vhost z `~/www/nginx-config/*.kubaplas.pl`;
   `/health`, gdy vhost ma taką `location`), dysk/RAM, co 5 min `bot status` (w katalogu botów), co 10 min `claude auth status`.
+- **Ruch nginxa** (`services/panel/traffic.py`, importuje go `hoststat.py`): co minutę przyrostowo czyta access logi
+  (`access_log` z vhostów w `~/www/nginx-config` + `/var/log/nginx/access.log`; albo `NGINX_ACCESS_LOGS="ścieżka[=vhost],…"`),
+  obsługuje rotację (`.1`), przy pierwszym odczycie dociąga historię. Pisze `farma-botow/data/traffic.json` (kubełki 5 min / 48 h
+  i 1 h / 90 dni: żądania, 2xx–5xx, bajty, unikalne adresy, boty, skanery; top ścieżek 24 h) — bez IP i surowych linii.
+  Offsety i hasze adresów: `state/panel/traffic-state.json`. Panel: `GET /api/traffic?range=day|week|month`, karta „Ruch”.
+  `/var/log/nginx` to `www-data:adm 640`: `kuba` musi być w grupie `adm` (inaczej karta pokazuje „brak uprawnień”).
+  Za proxy Cloudflare `$remote_addr` to adres CF, więc „adresy” liczą krawędzie CF, dopóki nginx nie ma `real_ip_header CF-Connecting-IP`.
+  Grafana/Loki odrzucone 2026-12-17 (0,5–1 GB RAM i osobny UI dla kilku małych vhostów).
 - Stan (klucz VAPID, subskrypcje, offsety alarmów, kolejka komend `cmd/`) w `state/panel/`. Subskrypcje push są per
   domena: przeniesienie stanu zachowuje telefon. Panel nie ma klucza ani gniazd Dockera/pm2.
 - Powiadomienia: alarmy obserwatora, `enter-done`/`exit-done`, błędy botów, padnięte usługi (po 2 sprawdzeniach),

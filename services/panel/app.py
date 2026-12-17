@@ -24,6 +24,7 @@ SCSPR_LOG = f'{DATA}/logs/scspr.jsonl'
 FLOP_LOG = f'{DATA}/logs/flop.jsonl'
 XARB_LOG = f'{DATA}/logs/xarb.jsonl'
 HOST = f'{DATA}/host.json'
+TRAFFIC = f'{DATA}/traffic.json'   # nginx traffic aggregates, written by hoststat.py (traffic.py)
 CMD_LOG = f'{DATA}/logs/commands.jsonl'
 DEPLOY_LOG = f'{DATA}/logs/deploy.jsonl'
 DEPLOY_PANEL_LOG = f'{DATA}/logs/deploy-panel.jsonl'   # panel-deployer (this repo) writes it there
@@ -599,6 +600,35 @@ def asset_history(rng, now=None, live=None):
                     **{k: round(live.get(k) or 0, 2) for k in ('native', 'delta', 'scspr', 'unstaking')}})
     return {'range': rng, 'start': int(start), 'now': int(now), 'points': out}
 
+# ---------- nginx traffic (chart) ----------
+# Range -> (span, bucket, source rows). The collector keeps 5-min rows for 48 h and hourly rows for 90 days.
+TRAFFIC_RANGES = {'day': (86400, 300, 'fine'), 'week': (7 * 86400, 3600, 'hourly'), 'month': (31 * 86400, 4 * 3600, 'hourly')}
+TRAFFIC_SUM = ('req', 's2', 's3', 's4', 's5', 'bytes', 'bots', 'scan')
+
+def traffic_view(rng, now=None):
+    """Requests over a range from data/traffic.json: points (summed into the range's bucket; `uniq` is the largest bucket
+    value inside, since visitors cannot be added up), totals and vhosts over the range, top paths of the last 24 h."""
+    rng = rng if rng in TRAFFIC_RANGES else 'day'
+    span, bucket, src = TRAFFIC_RANGES[rng]
+    now = now or time.time(); start = now - span
+    d = read_json(TRAFFIC) or {}
+    pts = {}
+    for r in (d.get(src) or {}).get('rows', []):
+        if r['t'] < start - bucket: continue
+        k = r['t'] // bucket * bucket
+        p = pts.setdefault(k, {'t': k, 'uniq': 0, **{f: 0 for f in TRAFFIC_SUM}})
+        for f in TRAFFIC_SUM: p[f] += r.get(f, 0)
+        p['uniq'] = max(p['uniq'], r.get('uniq', 0))
+    sites, totals = {}, {f: 0 for f in TRAFFIC_SUM}
+    for r in (d.get('hourly') or {}).get('rows', []):
+        if r['t'] < start: continue
+        for f in TRAFFIC_SUM: totals[f] += r.get(f, 0)
+        for s, n in (r.get('sites') or {}).items(): sites[s] = sites.get(s, 0) + n
+    return {'range': rng, 'start': int(start), 'now': int(now), 'bucket': bucket, 't': d.get('t'),
+            'points': [pts[k] for k in sorted(pts)], 'totals': totals,
+            'sites': sorted(sites.items(), key=lambda kv: -kv[1]), 'top': d.get('top') or {},
+            'sources': d.get('sources') or [], 'bad_lines': d.get('bad_lines', 0)}
+
 def live_account(host=None):
     """Bot status from host.json, with balances parsed out of its text (added in place: the page reads them there too)."""
     bs = (host if host is not None else read_json(HOST) or {}).get('bot_status') or {}
@@ -636,6 +666,9 @@ class H(BaseHTTPRequestHandler):
         if p == '/api/assets':
             q = dict(x.split('=', 1) for x in self.path.partition('?')[2].split('&') if '=' in x)
             return self.send(200, asset_history(q.get('range', 'day'), live=account(live_account(), scspr_view())))
+        if p == '/api/traffic':
+            q = dict(x.split('=', 1) for x in self.path.partition('?')[2].split('&') if '=' in x)
+            return self.send(200, traffic_view(q.get('range', 'day')))
         if p == '/api/vapid': return self.send(200, {'key': vapid()[1]})
         name = 'index.html' if p == '/' else p.lstrip('/')
         f = os.path.realpath(os.path.join(STATIC, name))

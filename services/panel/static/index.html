@@ -84,6 +84,10 @@
   .chart .axis { fill:var(--mute); font-size:11px; font-variant-numeric:tabular-nums; }
   .chart .line { fill:none; stroke:var(--acc); stroke-width:2; stroke-linejoin:round; stroke-linecap:round; }
   .chart .area { fill:var(--acc); opacity:.10; }
+  .chart .area.auto { fill:var(--mute); opacity:.28; }
+  .chart .line.err { stroke:var(--bad); stroke-width:1.5; }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; color:var(--mute); margin-top:4px; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
   .chart .cross { stroke:var(--mute); stroke-width:1; stroke-dasharray:3 3; }
   .chart .pt { fill:var(--acc); stroke:var(--card); stroke-width:2; }
   .tip { position:absolute; top:0; pointer-events:none; background:var(--card); border:1px solid var(--line); border-radius:9px; padding:6px 9px;
@@ -100,6 +104,7 @@
   <a href="#bot" id="sum-bot"><span class="dot"></span>Bot</a>
   <a href="#scspr" id="sum-scspr"><span class="dot"></span>sCSPR</a>
   <a href="#host" id="sum-host"><span class="dot"></span>Serwer</a>
+  <a href="#traffic" id="sum-traffic"><span class="dot"></span>Ruch</a>
   <a href="#watch" id="sum-watch"><span class="dot"></span>Obserwator</a>
   <a href="#flop" id="sum-flop"><span class="dot"></span>FLOP</a>
   <a href="#claude" id="sum-claude"><span class="dot"></span>Claude</a>
@@ -113,6 +118,10 @@
   <section id="bot"><h2>Bot · Casper Delta <span id="bot-pill" class="pill">…</span></h2><div id="bot-body"></div><div id="bot-cmd"></div></section>
   <section id="scspr"><h2>Bot · sCSPR <span id="scspr-pill" class="pill">…</span></h2><div id="scspr-body"></div></section>
   <section id="host"><h2>Serwer i usługi <span id="host-pill" class="pill">…</span></h2><div id="host-body"></div></section>
+  <section id="traffic"><h2>Ruch · nginx <span id="traffic-pill" class="pill">…</span></h2><div id="traffic-body"><p class="mute">ładuję…</p></div>
+    <div class="sub chart-head"><span>Żądania w czasie</span><span class="seg" id="traffic-range" role="group" aria-label="Zakres wykresu ruchu">
+      <button type="button" data-r="day" aria-pressed="true">Dzień</button><button type="button" data-r="week" aria-pressed="false">Tydzień</button><button type="button" data-r="month" aria-pressed="false">Miesiąc</button></span></div>
+    <div id="traffic-chart"></div><div id="traffic-more"></div></section>
   <section id="watch"><h2>Obserwator · arbitraż <span id="watch-pill" class="pill">…</span></h2><div id="watch-body"></div></section>
   <section id="flop"><h2>FLOP testnet <span id="flop-pill" class="pill">…</span></h2><div id="flop-body"></div></section>
   <section id="claude"><h2>Sesja Claude <span id="claude-pill" class="pill">…</span></h2><div id="claude-body"></div></section>

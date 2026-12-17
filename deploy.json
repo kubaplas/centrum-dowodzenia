@@ -3,12 +3,13 @@
   "tests": [],
   "py_compile": [
     "services/panel/app.py",
-    "services/panel/hoststat.py"
+    "services/panel/hoststat.py",
+    "services/panel/traffic.py"
   ],
   "gates": {},
   "last": ["panel"],
   "health": {"panel": "http://127.0.0.1:8090/"},
   "pm2": {
-    "panel-hoststat": ["services/panel/hoststat.py", "services/panel/commands.json"]
+    "panel-hoststat": ["services/panel/hoststat.py", "services/panel/traffic.py", "services/panel/commands.json"]
   }
 }
