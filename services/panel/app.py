@@ -345,14 +345,16 @@ def check_alerts(mem):
     now = time.time()
     host = read_json(HOST)
     problems = {}
+    # host.json changes once a minute and this loop runs every 30 s: a key from it counts once per new sample, or one
+    # bad reading (a pm2 process caught mid-restart) would pass the two-check rule by itself.
+    host_t = (host or {}).get('t')
+    fresh = host_t != mem.get('host_t')
+    mem['host_t'] = host_t
+    host_keys = set()
     if not host or now - host.get('t', 0) > HOST_STALE_S:
         problems['host-stale'] = 'Kolektor hoststat nie pisze danych (pm2: panel-hoststat).'
     else:
-        for p in host.get('pm2') or []:
-            if not isinstance(p, dict): continue
-            bad = p['status'] == 'errored' or (not p.get('cron') and p['status'] != 'online') or \
-                  (p.get('cron') and p['status'] == 'stopped' and p.get('exit_code') not in (0, None))
-            if bad: problems[f"pm2-{p['name']}"] = f"{p['name']}: {p['status']} (exit {p.get('exit_code')})"
+        problems.update(pm2_problems(host.get('pm2'), mem, now if fresh else None))
         for c in host.get('docker') or []:
             if isinstance(c, dict) and c.get('state') != 'running':
                 problems[f"docker-{c['service']}"] = f"kontener {c['service']}: {c.get('status')}"
@@ -365,6 +367,7 @@ def check_alerts(mem):
         m = re.search(r'Sign-in ends[^\n]*?(\d{4}-\d{2}-\d{2})', cl.get('auth') or '')
         if m and ts(m.group(1) + 'T00:00:00') - now < 3 * 86400:
             problems['claude-login'] = f'Logowanie Claude na serwerze wygasa {m.group(1)}.'
+        host_keys = set(problems)
     ticks = [e for e in tail_jsonl(BOT_LOG, 200) if e.get('event') == 'tick']
     if ticks and now - ts(ticks[-1]['t']) > BOT_STALE_S:
         problems['bot-stale'] = f"Bot nie zapisał ticku od {ticks[-1]['t'][:16]}."
@@ -375,16 +378,45 @@ def check_alerts(mem):
         sticks = [e for e in tail_jsonl(SCSPR_LOG, 300) if e.get('event') == 'tick']
         if not sticks or now - ts(sticks[-1]['t']) > SCSPR_STALE_S:
             problems['scspr-stale'] = 'Bot sCSPR nie zapisał ticku od ' + (sticks[-1]['t'][:16] if sticks else 'dawna') + '.'
-    # Two consecutive checks before alerting, and a recovery notice when it clears.
+    # Two consecutive checks before alerting, and a recovery notice when it clears. The recovery goes out only if the
+    # problem push did, and under its own hourly key, so a service that flaps cannot send a pair every few minutes.
     seen = mem.setdefault('seen', {})
+    told = mem.setdefault('told', set())
     for k, msg in problems.items():
+        if k in host_keys and not fresh and k in seen: continue
         seen[k] = seen.get(k, 0) + 1
         mem.setdefault('msgs', {})[k] = msg
-        if seen[k] == 2: push('Problem na serwerze', msg, key='p-' + k, url='/#host')
+        if seen[k] == 2 and push('Problem na serwerze', msg, key='p-' + k, url='/#host'): told.add(k)
     for k in list(seen):
         if k not in problems:
-            if seen[k] >= 2: push('Naprawione', f"{mem.get('msgs', {}).get(k, k)} — już działa.", url='/#host')
+            if k in told: push('Naprawione', f"{mem.get('msgs', {}).get(k, k)} — już działa.", key='ok-' + k, url='/#host')
+            told.discard(k)
             del seen[k]
+
+PM2_PASSING = {'launching', 'stopping', 'waiting restart'}   # a restart in progress, not a fault by itself
+FLAP_WINDOW_S = 15 * 60
+FLAP_RESTARTS = 3
+
+def pm2_problems(rows, mem, now):
+    """Problems from pm2 rows: a process that is down (errored, stopped; a cron job only when it failed), and one
+    that keeps restarting (FLAP_RESTARTS restarts within FLAP_WINDOW_S), which pm2 shows as 'online' most of the time.
+    `now` is None when the sample is one already seen: restart history is then left as it is."""
+    out = {}
+    hist = mem.setdefault('pm2_restarts', {})
+    for p in rows if isinstance(rows, list) else []:
+        if not isinstance(p, dict) or not p.get('name'): continue
+        name, st = p['name'], p.get('status')
+        if st == 'errored' or (p.get('cron') and st == 'stopped' and p.get('exit_code') not in (0, None)) or \
+           (not p.get('cron') and st not in ('online', *PM2_PASSING)):
+            out[f'pm2-{name}'] = f"{name}: {st} (exit {p.get('exit_code')})"
+        h = hist.setdefault(name, [])
+        if now is not None and isinstance(p.get('restarts'), int):
+            h.append((now, p['restarts']))
+            while len(h) > 1 and now - h[1][0] >= FLAP_WINDOW_S: h.pop(0)
+        if len(h) > 1 and h[-1][1] - h[0][1] >= FLAP_RESTARTS:
+            out[f'pm2-{name}-flap'] = (f"{name} restartuje się w kółko: {h[-1][1] - h[0][1]} restartów "
+                                      f"w {round((h[-1][0] - h[0][0]) / 60)} min (exit {p.get('exit_code')}).")
+    return out
 
 def alert_loop():
     mem = {}
