@@ -205,7 +205,7 @@ class Traffic:
                 self.bad_lines += bad
                 src.update(ok=True, lines=n, bad=bad)
             except PermissionError:
-                src.update(ok=False, error='brak uprawnień do odczytu (grupa adm?)')
+                src.update(ok=False, error=f'brak uprawnień do odczytu (grupa adm?); {_whoami(path)}')
             except FileNotFoundError:
                 src.update(ok=False, error='brak pliku')
             except OSError as e:
@@ -220,6 +220,22 @@ class Traffic:
         _write(self.state_path, {'files': self.files, 'salt': self.salt, 'seen': {k: sorted(v) for k, v in self.seen.items()},
                                  'paths': self.paths, 'scans': self.scans})
         return sources
+
+def _whoami(path):
+    """What the panel needs to tell a missing group from wrong file modes: this process's groups and the file's owner/mode."""
+    import grp, pwd, stat
+    def g(i):
+        try: return grp.getgrgid(i).gr_name
+        except KeyError: return str(i)
+    out = 'proces ma grupy: ' + ', '.join(sorted({g(i) for i in os.getgroups()} | {g(os.getgid())}))
+    try:
+        st = os.stat(path)
+        try: owner = pwd.getpwuid(st.st_uid).pw_name
+        except KeyError: owner = str(st.st_uid)
+        out += f'; plik {owner}:{g(st.st_gid)} {stat.filemode(st.st_mode)}'
+    except OSError as e:
+        out += f'; katalog niedostępny ({e.strerror})'
+    return out
 
 def _read(path):
     try:

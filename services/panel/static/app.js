@@ -347,7 +347,7 @@ function drawTraffic() {
       `<div class="lead">${tot.req ? num((auto / tot.req) * 100, 0) : 0}% boty i skanery · transfer ${bytes(tot.bytes)} · dane ${ago(d.t)}</div>` +
       kv('Odpowiedzi', `${num(tot.s2, 0)} / ${num(tot.s3, 0)} / ${num(tot.s4, 0)} / <b class="${tot.s5 ? 'neg' : ''}">${num(tot.s5, 0)}</b>`, '2xx / 3xx / 4xx / 5xx') +
       kv('Skanery', num(tot.scan, 0), 'błąd 4xx na ścieżkach typu /.env, wp-login, .php');
-  for (const b of broken) h += `<div class="banner">${esc(b.path)}: ${esc(b.error)}${/uprawnie/.test(b.error) ? '. Raz na serwerze: <code>sudo usermod -aG adm kuba</code>, potem <code>pm2 save && pm2 update</code> (demon pm2 musi wstać na nowo, żeby dostał grupę).' : ''}</div>`;
+  for (const b of broken) h += `<div class="banner">${esc(b.path)}: ${esc(b.error)}${/uprawnie/.test(b.error) && !/grupy:[^;]*\badm\b/.test(b.error) ? '. Raz na serwerze: <code>sudo usermod -aG adm kuba</code>, potem <code>pm2 save && pm2 update</code> (demon pm2 musi wstać na nowo, żeby dostał grupę).' : ''}</div>`;
   $('traffic-body').innerHTML = h;
 
   const box = $('traffic-chart');
