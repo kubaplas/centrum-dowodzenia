@@ -30,6 +30,7 @@ TOP_N = 15
 BACKFILL_BYTES = 30 * 2**20     # per file on first sight
 MAX_READ_BYTES = 40 * 2**20     # per file per round; the rest waits for the next round
 DEFAULT_LOG = '/var/log/nginx/access.log'
+OWN_UA = 'panel-hoststat/'       # User-Agent of hoststat.site(): not counted as traffic, only as `own_checks`
 
 # Optional $host first (log_format vhosts '$host $remote_addr - ...'): taken only when an address and `- user [` follow.
 LINE = re.compile(r'^(?:(?P<host>\S+) (?=[0-9a-fA-F.:]+ \S+ \S+ \[))?(?P<ip>[0-9a-fA-F.:]+) \S+ \S+ \[(?P<time>[^\]]+)\] '
@@ -102,6 +103,7 @@ class Traffic:
         self.fine = {r['t']: r for r in agg.get('fine', {}).get('rows', [])}
         self.hourly = {r['t']: r for r in agg.get('hourly', {}).get('rows', [])}
         self.bad_lines = agg.get('bad_lines', 0)
+        self.own = agg.get('own_checks', 0)
         # Backfill of a log seen for the first time skips what the aggregates already hold (state file lost, not the data).
         self.loaded_until = max(self.fine, default=-FINE_S) + FINE_S
 
@@ -152,6 +154,7 @@ class Traffic:
 
     # ---------- aggregation ----------
     def add(self, e, site):
+        if e['ua'].startswith(OWN_UA): self.own += 1; return     # hoststat's own once-a-minute site checks
         site = e['host'] or site
         visitor = hashlib.sha256((self.salt + e['ip']).encode()).hexdigest()[:10]
         bot = bool(BOT_UA.search(e['ua']))
@@ -218,7 +221,7 @@ class Traffic:
                 src.update(ok=False, error=f'{type(e).__name__}: {e}'[:200])
             sources.append(src)
         self.prune(now)
-        _write(self.out_path, {'t': now, 'sources': sources, 'bad_lines': self.bad_lines,
+        _write(self.out_path, {'t': now, 'sources': sources, 'bad_lines': self.bad_lines, 'own_checks': self.own,
                                'fine': {'bucket': FINE_S, 'rows': [self.fine[k] for k in sorted(self.fine)]},
                                'hourly': {'bucket': HOUR_S, 'rows': [self.hourly[k] for k in sorted(self.hourly)]},
                                'top': self.top(now)})

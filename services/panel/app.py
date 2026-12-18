@@ -659,7 +659,7 @@ def traffic_view(rng, now=None):
     return {'range': rng, 'start': int(start), 'now': int(now), 'bucket': bucket, 't': d.get('t'),
             'points': [pts[k] for k in sorted(pts)], 'totals': totals,
             'sites': sorted(sites.items(), key=lambda kv: -kv[1]), 'top': d.get('top') or {},
-            'sources': d.get('sources') or [], 'bad_lines': d.get('bad_lines', 0)}
+            'sources': d.get('sources') or [], 'bad_lines': d.get('bad_lines', 0), 'own_checks': d.get('own_checks', 0)}
 
 def live_account(host=None):
     """Bot status from host.json, with balances parsed out of its text (added in place: the page reads them there too)."""
