@@ -38,7 +38,7 @@ Panel montuje tylko do odczytu `~/Projekty/farma-botow/data` (`BOTS_DATA`): logi
   zmiennych środowiskowych), `docker compose ps` obu projektów, strony (każdy vhost z `~/www/nginx-config/*.kubaplas.pl`;
   `/health`, gdy vhost ma taką `location`), dysk/RAM, co 5 min `bot status` (w katalogu botów), co 10 min `claude auth status`.
 - **Ruch nginxa** (`services/panel/traffic.py`, importuje go `hoststat.py`): co minutę przyrostowo czyta access logi
-  (`access_log` z vhostów w `~/www/nginx-config` + `/var/log/nginx/access.log`; albo `NGINX_ACCESS_LOGS="ścieżka[=vhost],…"`),
+  (`access_log` z vhostów w `~/www/nginx-config/*`, `/etc/nginx/sites-enabled/*`, `/etc/nginx/conf.d/*.conf` — każda domena, nie tylko kubaplas.pl — + `/var/log/nginx/access.log`; albo `NGINX_ACCESS_LOGS="ścieżka[=vhost],…"`),
   obsługuje rotację (`.1`), przy pierwszym odczycie dociąga historię. Pisze `farma-botow/data/traffic.json` (kubełki 5 min / 48 h
   i 1 h / 90 dni: żądania, 2xx–5xx, bajty, unikalne adresy, boty, skanery; top ścieżek 24 h) — bez IP i surowych linii.
   Offsety i hasze adresów: `state/panel/traffic-state.json`. Panel: `GET /api/traffic?range=day|week|month`, karta „Ruch”.
