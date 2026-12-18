@@ -395,7 +395,8 @@ function drawTraffic() {
   if ((top.paths || []).length) m += `<details><summary>Najczęstsze ścieżki · 24 h</summary>${rows(top.paths)}</details>`;
   if ((top.scan_paths || []).length) m += `<details><summary>Czego szukają skanery · 24 h</summary>${rows(top.scan_paths)}</details>`;
   m += `<details><summary>Źródła (${src.length})</summary><div class="list">${src.map((s) => `<div>${dot(s.ok ? 'ok' : 'bad')}${esc(s.path)} <span class="mute">→ ${esc(site(s.site))}${s.ok ? '' : ' · ' + esc(s.error)}</span></div>`).join('')}` +
-    `${d.bad_lines ? `<div class="mute">Linie w nieznanym formacie: ${num(d.bad_lines, 0)}</div>` : ''}</div></details>`;
+    `${d.bad_lines ? `<div class="mute">Linie w nieznanym formacie: ${num(d.bad_lines, 0)}</div>` : ''}` +
+    `${d.own_checks ? `<div class="mute">Pominięte własne sprawdzenia stron (hoststat, co minutę): ${num(d.own_checks, 0)}</div>` : ''}</div></details>`;
   $('traffic-more').innerHTML = m;
 }
 
