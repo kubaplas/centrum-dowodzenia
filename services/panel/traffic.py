@@ -10,7 +10,7 @@ Imported by hoststat.py (pm2 panel-hoststat, on the host). collect() runs once a
 Logs: NGINX_ACCESS_LOGS="path[=vhost],..." if set; else every `access_log` in ~/www/nginx-config/*, /etc/nginx/sites-enabled/* and
 /etc/nginx/conf.d/*.conf (vhost = the file name for *.kubaplas.pl, else the first server_name; backups skipped) plus /var/log/nginx/access.log (vhost "nginx", i.e. all sites without their own log). /var/log/nginx is
 www-data:adm 640 on Debian: the user running hoststat needs the adm group (`sudo usermod -aG adm kuba`, then `pm2 save && pm2 update` so the daemon gets the group).
-Format: nginx "combined" (anything after the user agent is ignored). If the format starts with $host (e.g.
+Format: nginx "combined" or a shorter variant (no ident/user field, no referer; anything after the user agent is ignored). If the format starts with $host (e.g.
 `log_format vhosts '$host $remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer"
 "$http_user_agent"'`), the first field is taken as the vhost; a log can switch formats mid-file.
 
@@ -35,8 +35,10 @@ SKIP_CONF = re.compile(r'\.bak|~$|\.(?:orig|old|disabled|dpkg-\w+|swp)$|^\.')
 OWN_UA = 'panel-hoststat/'       # User-Agent of hoststat.site(): not counted as traffic, only as `own_checks`
 
 # Optional $host first (log_format vhosts '$host $remote_addr - ...'): taken only when an address and `- user [` follow.
-LINE = re.compile(r'^(?:(?P<host>\S+) (?=[0-9a-fA-F.:]+ \S+ \S+ \[))?(?P<ip>[0-9a-fA-F.:]+) \S+ \S+ \[(?P<time>[^\]]+)\] '
-                  r'"(?P<req>[^"]*)" (?P<status>\d{3}) (?P<bytes>\d+|-)(?: "(?P<ref>[^"]*)" "(?P<ua>[^"]*)")?')
+# combined, and its shorter cousins (e.g. `$remote_addr - [$time_local] "$request" $status $bytes "$http_user_agent"`):
+# 0-2 fields between the address and [time], then one or two quoted strings (referer + UA, or UA alone).
+LINE = re.compile(r'^(?:(?P<host>\S+) (?=[0-9a-fA-F.:]+ (?:[^\s\[]+ ){0,2}\[))?(?P<ip>[0-9a-fA-F.:]+) (?:[^\s\[]+ ){0,2}'
+                  r'\[(?P<time>[^\]]+)\] "(?P<req>[^"]*)" (?P<status>\d{3}) (?P<bytes>\d+|-)(?: "(?P<q1>[^"]*)")?(?: "(?P<q2>[^"]*)")?')
 BOT_UA = re.compile(r'bot|crawl|spider|slurp|curl|wget|python|go-http|java/|okhttp|libwww|httpclient|axios|node-fetch|'
                     r'scan|zgrab|masscan|nmap|nuclei|headless|monitor|uptime|feed|preview|facebookexternalhit|^-?$', re.I)
 SCAN_PATH = re.compile(r'/\.(?:env|git|svn|aws|ssh|htaccess|DS_Store)|wp-(?:login|admin|content|includes)|xmlrpc|phpmyadmin|'
@@ -91,7 +93,8 @@ def parse(line):
     if host and (re.fullmatch(r'[\d.]+|[0-9a-f:]+|\[[0-9a-f:]+\]', host) or host in ('_', '-', 'localhost')):
         host = '(adres IP / bez nazwy)'          # direct hits on the server's address, mostly scanners
     return {'t': t, 'ip': m['ip'], 'host': host[:60] or None, 'path': path,
-            'status': int(m['status']), 'bytes': 0 if m['bytes'] == '-' else int(m['bytes']), 'ua': m['ua'] or ''}
+            'status': int(m['status']), 'bytes': 0 if m['bytes'] == '-' else int(m['bytes']),
+            'ua': (m['q2'] if m['q2'] is not None else m['q1']) or ''}
 
 def _blank(t, hourly=False):
     r = {'t': t, 'req': 0, 's2': 0, 's3': 0, 's4': 0, 's5': 0, 'bytes': 0, 'uniq': 0, 'bots': 0, 'scan': 0}
