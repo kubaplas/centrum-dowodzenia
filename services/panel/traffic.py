@@ -7,8 +7,8 @@ Imported by hoststat.py (pm2 panel-hoststat, on the host). collect() runs once a
   top     last 24 h: paths (query cut), scanner paths, vhosts
   sources each log file: path, vhost, readable or the error (a log the user cannot read shows up here, nothing crashes)
 
-Logs: NGINX_ACCESS_LOGS="path[=vhost],..." if set; else every `access_log` in ~/www/nginx-config/*.kubaplas.pl (its vhost
-is the file name) plus /var/log/nginx/access.log (vhost "nginx", i.e. all sites without their own log). /var/log/nginx is
+Logs: NGINX_ACCESS_LOGS="path[=vhost],..." if set; else every `access_log` in ~/www/nginx-config/*, /etc/nginx/sites-enabled/* and
+/etc/nginx/conf.d/*.conf (vhost = the file name for *.kubaplas.pl, else the first server_name; backups skipped) plus /var/log/nginx/access.log (vhost "nginx", i.e. all sites without their own log). /var/log/nginx is
 www-data:adm 640 on Debian: the user running hoststat needs the adm group (`sudo usermod -aG adm kuba`, then `pm2 save && pm2 update` so the daemon gets the group).
 Format: nginx "combined" (anything after the user agent is ignored). If the format starts with $host (e.g.
 `log_format vhosts '$host $remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer"
@@ -30,6 +30,8 @@ TOP_N = 15
 BACKFILL_BYTES = 30 * 2**20     # per file on first sight
 MAX_READ_BYTES = 40 * 2**20     # per file per round; the rest waits for the next round
 DEFAULT_LOG = '/var/log/nginx/access.log'
+SITES_ENABLED, CONF_D = '/etc/nginx/sites-enabled', '/etc/nginx/conf.d'   # read too (any domain), when readable
+SKIP_CONF = re.compile(r'\.bak|~$|\.(?:orig|old|disabled|dpkg-\w+|swp)$|^\.')
 OWN_UA = 'panel-hoststat/'       # User-Agent of hoststat.site(): not counted as traffic, only as `own_checks`
 
 # Optional $host first (log_format vhosts '$host $remote_addr - ...'): taken only when an address and `- user [` follow.
@@ -53,13 +55,20 @@ def log_sources(nginx_dir):
             if path: out.append((os.path.expanduser(path), site or os.path.basename(path)))
         return out
     out = {}
-    for f in sorted(glob.glob(os.path.join(nginx_dir, '*.kubaplas.pl'))):
+    files = [f for d, pat in ((nginx_dir, '*'), (SITES_ENABLED, '*'), (CONF_D, '*.conf'))
+             for f in sorted(glob.glob(os.path.join(d, pat))) if os.path.isfile(f) and not SKIP_CONF.search(os.path.basename(f))]
+    for f in files:
         try:
             with open(f) as fh: conf = re.sub(r'#[^\n]*', '', fh.read())
         except OSError: continue
+        name = os.path.basename(f)
+        if not name.endswith('.kubaplas.pl'):     # other domains (e.g. cspr.exchange): label by the first server_name
+            m = re.search(r'\bserver_name\s+([^;]+);', conf)
+            names = [n for n in (m.group(1).split() if m else []) if n != '_' and '*' not in n and not n.startswith('~')]
+            name = names[0] if names else name
         for m in re.finditer(r'\baccess_log\s+([^\s;]+)', conf):
             p = m.group(1)
-            if p != 'off' and not p.startswith('syslog:'): out.setdefault(os.path.expanduser(p), os.path.basename(f))
+            if p != 'off' and not p.startswith('syslog:'): out.setdefault(os.path.expanduser(p), name)
     out.setdefault(DEFAULT_LOG, 'nginx')
     return list(out.items())
 
