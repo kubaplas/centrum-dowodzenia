@@ -391,7 +391,7 @@ function drawTraffic() {
   const site = (k) => (k === 'nginx' ? 'wspólny log nginxa (bez nazwy strony)' : k);
   const rows = (list, f = (k) => k) => `<table>${list.map(([k, n]) => `<tr><td style="max-width:240px;overflow:hidden;text-overflow:ellipsis">${esc(f(k))}</td><td>${num(n, 0)}</td></tr>`).join('')}</table>`;
   let m = '';
-  if (d.sites.length) m += `<div class="sub">Strony · ${RANGE_NAME[d.range]}</div>${rows(d.sites.slice(0, 8), site)}`;
+  if (d.sites.length) m += `<div class="sub">Strony · ${RANGE_NAME[d.range]}</div>${rows(d.sites, site)}`;
   if ((top.paths || []).length) m += `<details><summary>Najczęstsze ścieżki · 24 h</summary>${rows(top.paths)}</details>`;
   if ((top.scan_paths || []).length) m += `<details><summary>Czego szukają skanery · 24 h</summary>${rows(top.scan_paths)}</details>`;
   m += `<details><summary>Źródła (${src.length})</summary><div class="list">${src.map((s) => `<div>${dot(s.ok ? 'ok' : 'bad')}${esc(s.path)} <span class="mute">→ ${esc(site(s.site))}${s.ok ? '' : ' · ' + esc(s.error)}</span></div>`).join('')}` +
